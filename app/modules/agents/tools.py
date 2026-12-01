@@ -1,6 +1,7 @@
 import json
 from time import perf_counter
 from typing import Any, TypeVar
+from langsmith import traceable
 from pydantic import BaseModel
 
 from app.core.exceptions import StructuredOutputValidationError
@@ -171,9 +172,9 @@ def execute_get_order_status(args: OrderStatusArgs) -> OrderDetails:
 
 def _resolve_rag_params(
     args: SearchKnowledgeArgs,
-    config: AgentConfig | None = None,
+    agent_config: AgentConfig | None = None,
 ) -> tuple[int, str, bool]:
-    cfg = config or default_agent_config
+    cfg = agent_config or default_agent_config
     top_k = args.top_k if args.top_k is not None else cfg.default_rag_top_k
     strategy = args.strategy if args.strategy is not None else cfg.default_rag_strategy
     return top_k, strategy, cfg.default_rag_rerank
@@ -182,11 +183,11 @@ def _resolve_rag_params(
 def execute_search_knowledge(
     args: SearchKnowledgeArgs,
     retrieval_adapter: RetrievalAdapter | None = None,
-    config: AgentConfig | None = None,
+    agent_config: AgentConfig | None = None,
 ) -> dict[str, Any]:
     """Delegate knowledge search synchronously to the existing RAGService via RetrievalAdapter."""
     adapter = retrieval_adapter or default_retrieval_adapter
-    top_k, strategy, rerank = _resolve_rag_params(args, config=config)
+    top_k, strategy, rerank = _resolve_rag_params(args, agent_config=agent_config)
     return adapter.search_knowledge(
         query=args.query,
         top_k=top_k,
@@ -198,11 +199,11 @@ def execute_search_knowledge(
 async def execute_search_knowledge_async(
     args: SearchKnowledgeArgs,
     retrieval_adapter: RetrievalAdapter | None = None,
-    config: AgentConfig | None = None,
+    agent_config: AgentConfig | None = None,
 ) -> dict[str, Any]:
     """Delegate knowledge search asynchronously without blocking the event loop."""
     adapter = retrieval_adapter or default_retrieval_adapter
-    top_k, strategy, rerank = _resolve_rag_params(args, config=config)
+    top_k, strategy, rerank = _resolve_rag_params(args, agent_config=agent_config)
     return await adapter.asearch_knowledge(
         query=args.query,
         top_k=top_k,
@@ -224,7 +225,7 @@ def dispatch_tool_call(
     raw_arguments: dict[str, Any] | str,
     *,
     retrieval_adapter: RetrievalAdapter | None = None,
-    config: AgentConfig | None = None,
+    agent_config: AgentConfig | None = None,
 ) -> tuple[dict[str, Any], float]:
     """
     Synchronously parse, validate, and execute a backend tool.
@@ -240,7 +241,7 @@ def dispatch_tool_call(
         result = execute_search_knowledge(
             validated,
             retrieval_adapter=retrieval_adapter,
-            config=config,
+            agent_config=agent_config,
         )
     else:
         raise ValueError(f"Unknown tool '{tool_name}' requested.")
@@ -249,12 +250,13 @@ def dispatch_tool_call(
     return result, latency_ms
 
 
+@traceable(run_type="tool", name="dispatch_tool_call")
 async def dispatch_tool_call_async(
     tool_name: str,
     raw_arguments: dict[str, Any] | str,
     *,
     retrieval_adapter: RetrievalAdapter | None = None,
-    config: AgentConfig | None = None,
+    agent_config: AgentConfig | None = None,
 ) -> tuple[dict[str, Any], float]:
     """
     Parse, validate, and execute a backend tool cleanly inside an async LangGraph node.
@@ -270,7 +272,7 @@ async def dispatch_tool_call_async(
         result = await execute_search_knowledge_async(
             validated,
             retrieval_adapter=retrieval_adapter,
-            config=config,
+            agent_config=agent_config,
         )
     else:
         raise ValueError(f"Unknown tool '{tool_name}' requested.")

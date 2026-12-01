@@ -321,7 +321,7 @@ def make_tool_node(
                         fn_name,
                         parsed_args,
                         retrieval_adapter=retrieval_adapter,
-                        config=cfg,
+                        agent_config=cfg,
                     ),
                     timeout=cfg.tool_timeout_seconds,
                 )

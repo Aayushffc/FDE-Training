@@ -8,6 +8,13 @@ from app.core.config import Settings
 from app.main import app
 
 
+@pytest.fixture(autouse=True)
+def disable_langsmith_during_tests(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep automated tests offline so fake test runs do not pollute LangSmith."""
+    monkeypatch.setenv("LANGCHAIN_TRACING_V2", "false")
+    monkeypatch.setenv("LANGSMITH_TRACING", "false")
+
+
 @pytest.fixture
 def client() -> TestClient:
     return TestClient(app, raise_server_exceptions=False)

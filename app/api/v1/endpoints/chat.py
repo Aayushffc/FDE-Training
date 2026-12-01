@@ -2,9 +2,6 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 
 from app.api.v1.dependencies import get_chat_service
-from app.modules.agents.schemas import AgentChatRequest, AgentChatResponse
-from app.modules.agents.service import AgentToolService, get_agent_tool_service
-from app.modules.agents.tools import AVAILABLE_TOOLS
 from app.modules.chat.schemas import (
     ChatPromptVersionRequest,
     ChatPromptVersionResponse,
@@ -163,33 +160,3 @@ async def analyze_sentiment(
     Extracts category, customer sentiment, urgency level, churn risk, entities, and recommended actions.
     """
     return await chat_service.analyze_sentiment(payload)
-
-
-@router.post(
-    "/tools",
-    response_model=AgentChatResponse,
-    summary="Autonomous LLM tool and function calling",
-)
-async def chat_with_tools(
-    payload: AgentChatRequest,
-    agent_service: AgentToolService = Depends(get_agent_tool_service),
-) -> AgentChatResponse:
-    """
-    Interact with an LLM agent equipped with backend tools.
-    The LLM determines if a tool is needed (e.g., get_order_status), validates parameters via Pydantic,
-    executes the Python function, and returns a final synthesized response.
-    """
-    return await agent_service.execute_agent_chat(payload)
-
-
-@router.get(
-    "/tools",
-    summary="List available backend tools declared for LLM function calling",
-)
-async def list_available_agent_tools() -> dict:
-    """List available backend tools declared for LLM function calling."""
-    return {
-        "available_tools": AVAILABLE_TOOLS,
-        "mock_order_ids_for_testing": ["ORD123", "ORD-456", "ORD-789"],
-        "example_prompt": "What is the status of my order ORD123?",
-    }

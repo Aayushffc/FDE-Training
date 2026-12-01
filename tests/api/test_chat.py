@@ -288,56 +288,6 @@ class TestChatEndpoint:
         assert "Streaming!" in response.text
         assert "data: [DONE]" in response.text
 
-    def test_list_available_tools_endpoint(self, client: TestClient) -> None:
-        response = client.get("/v1/chat/tools")
-        assert response.status_code == 200
-        data = response.json()
-        assert "available_tools" in data
-        assert data["available_tools"][0]["function"]["name"] == "get_order_status"
-        assert "ORD123" in data["mock_order_ids_for_testing"]
-
-    def test_chat_with_tools_endpoint_triggers_backend_tool(
-        self, client: TestClient, mock_settings: Settings
-    ) -> None:
-        tool_call = SimpleNamespace(
-            id="call_abc123",
-            function=SimpleNamespace(
-                name="get_order_status",
-                arguments='{"order_id": "ORD123"}',
-            ),
-        )
-        first_resp = SimpleNamespace(
-            model="openai/gpt-oss-120b",
-            choices=[SimpleNamespace(message=SimpleNamespace(content=None, tool_calls=[tool_call]))],
-            usage=SimpleNamespace(prompt_tokens=100, completion_tokens=20),
-        )
-        second_resp = SimpleNamespace(
-            model="openai/gpt-oss-120b",
-            choices=[SimpleNamespace(message=SimpleNamespace(content="Your order ORD123 has been shipped via FedEx."))],
-            usage=SimpleNamespace(prompt_tokens=150, completion_tokens=30),
-        )
-
-        with patch("app.modules.agents.service.AsyncGroq") as mock_cls:
-            inst = AsyncMock()
-            mock_cls.return_value.__aenter__.return_value = inst
-            inst.chat.completions.create.side_effect = [first_resp, second_resp]
-
-            response = client.post(
-                "/v1/chat/tools",
-                json={
-                    "message": "Where is my order ORD123?",
-                    "provider": "groq",
-                },
-            )
-
-        assert response.status_code == 200
-        data = response.json()
-        assert data["provider"] == "groq"
-        assert "ORD123 has been shipped via FedEx" in data["reply"]
-        assert len(data["tool_calls"]) == 1
-        assert data["tool_calls"][0]["tool_name"] == "get_order_status"
-        assert data["tool_calls"][0]["result"]["status"] == "Shipped"
-
     def test_get_prompt_content_endpoint_returns_template_text(self, client: TestClient) -> None:
         response = client.get("/v1/prompts/customer_support/v2")
         assert response.status_code == 200

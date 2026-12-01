@@ -135,3 +135,21 @@ Clients need to consume both buffered responses (JSON) and real-time token strea
 
 ### Decision & Rationale
 Consolidated all chat completion requests into **`POST /v1/chat`** and removed `/v1/chat/stream`. When `stream=False`, it yields standard `application/json`; when `stream=True`, it streams `text/event-stream`.
+
+---
+
+## ADR-008: LangGraph `StateGraph` Orchestration Over Legacy `AgentExecutor` & CrewAI
+
+### Context
+The initial `AgentToolService._execute_tool_loop` implemented a hardcoded two-step function call without cyclic multi-tool routing, central execution limits, or future checkpoint/approval hooks.
+
+### Alternatives Considered
+1. **LangChain `AgentExecutor`:**
+   - *Cons:* Opaque inner loop makes mid-batch tool-call capping, sanitized tool errors, and approval pauses awkward to enforce deterministically.
+2. **CrewAI Multi-Agent Orchestration:**
+   - *Cons:* Introduces unnecessary inter-agent coordination overhead for a single customer-support and operations workflow.
+3. **LangGraph `StateGraph` with Thin Tool Adapters [SELECTED]:**
+   - *Pros:* Explicit `AgentState` (`TypedDict`) with `tool_call_id` correlation, deterministic conditional routing (`should_continue`), central bounds (`max_tool_calls`, `max_graph_steps`, `tool_timeout_seconds`), future `interrupt()` / checkpointer readiness, and clean reuse of existing `RAGService` via `RetrievalAdapter` without blocking the asyncio event loop.
+
+### Decision & Rationale
+Adopted **LangGraph (`StateGraph`)** in `app/modules/agents/` (`config.py`, `state.py`, `nodes.py`, `graph.py`, `service.py`) while keeping existing direct provider clients (`AsyncGroq`, `AsyncOpenAI`), Pydantic tool schemas (`OrderStatusArgs`, `SearchKnowledgeArgs`), and `RAGService` (`RetrievalAdapter`).

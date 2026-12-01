@@ -84,7 +84,14 @@ async def run_agent_graph(
     try:
         return await compiled.ainvoke(
             initial_state,
-            config={"recursion_limit": cfg.max_graph_steps},
+            config={
+                "recursion_limit": cfg.max_graph_steps,
+                "run_name": "CustomerSupportAgent",
+                "metadata": {
+                    "task_id": initial_state["task_id"],
+                    "provider": provider,
+                },
+            },
         )
     except GraphRecursionError:
         err_msg = (
@@ -107,3 +114,12 @@ async def run_agent_graph(
             ),
         ]
         return initial_state
+
+
+def get_agent_graph_mermaid(config: AgentConfig | None = None) -> str:
+    """Return the Mermaid flowchart representation of the compiled LangGraph workflow."""
+    async def _noop_caller(messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> dict[str, Any]:
+        return {"model": "", "content": "", "tool_calls": [], "prompt_tokens": 0, "completion_tokens": 0}
+
+    compiled = build_agent_graph(_noop_caller, config=config)
+    return compiled.get_graph().draw_mermaid()

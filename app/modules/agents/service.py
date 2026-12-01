@@ -2,6 +2,7 @@ import logging
 from time import perf_counter
 from typing import Any
 from groq import APIError as GroqAPIError, AsyncGroq
+from langsmith import traceable
 from openai import APIError as OpenAIAPIError, AsyncOpenAI
 
 from app.core.config import settings
@@ -46,6 +47,11 @@ class AgentToolService:
     ) -> LLMCaller:
         """Extract a single LLM turn call without owning the multi-step tool loop."""
 
+        @traceable(
+            run_type="llm",
+            name=f"{provider}_chat_completion",
+            metadata={"ls_provider": provider, "ls_model_name": model},
+        )
         async def call_llm(
             messages: list[dict[str, Any]],
             tools: list[dict[str, Any]],

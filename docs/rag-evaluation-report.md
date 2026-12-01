@@ -181,9 +181,11 @@ Evaluation classifications mapped against ground truth:
 - **Factual Coverage:** 66.7%
 - **Citations Extracted:** `['Source 1']` (Has Bracketed Citation: `True`)
 - **Model Response:**
+
 > For orders over $500, couriers must obtain a direct physical signature when they drop off the package. They are not allowed to leave such high‑value shipments unattended on a doorstep or porch. [Source 1]
 
 ### Query `POS-08`: If a customer enrolled in an Annual VIP membership cancels 20 days into their year, are they entitled to a full refund, and what policy governs this?
+
 - **Category:** `subscriptions_and_billing`
 - **Description:** Annual subscription satisfaction guarantee eligibility within the 30-day window.
 - **Classification:** `TP` (Ground Truth: `Answerable`)
@@ -192,9 +194,11 @@ Evaluation classifications mapped against ground truth:
 - **Factual Coverage:** 100.0%
 - **Citations Extracted:** `['Source 1', 'Source 5']` (Has Bracketed Citation: `True`)
 - **Model Response:**
+
 > Yes. Because the cancellation occurs within the first 30 calendar days of the annual enrollment, the customer is eligible for a 100 % refund of the annual subscription fee. This entitlement is governed by the Thirty‑Day Money‑Back Satisfaction Guarantee, which states that any annual subscriber who cancels within thirty days receives a full refund back to the original payment instrument【Source 1】. The guarantee is outlined in the subscription terms for annual memberships【Source 5】.
 
 ### Query `POS-09`: What happens when a recurring subscription payment fails on day 1, what is the automated retry schedule, and on what day does the account enter suspension?
+
 - **Category:** `subscriptions_and_billing`
 - **Description:** Multi-stage dunning recovery schedule across the 14-day grace period and Day 15 suspension.
 - **Classification:** `TP` (Ground Truth: `Answerable`)
@@ -203,9 +207,11 @@ Evaluation classifications mapped against ground truth:
 - **Factual Coverage:** 100.0%
 - **Citations Extracted:** `['Source 1', 'Source 3', 'Source 2']` (Has Bracketed Citation: `True`)
 - **Model Response:**
+
 > When a recurring subscription renewal payment fails, the billing engine starts a 14‑day dunning recovery protocol [Source 1].    **Automated retry schedule (Smart Retry Cadence):**   - **Day 1:** Immediate re‑attempt using an alternate gateway [Source 3]   - **Day 3:** Retry during the morning banking clearing window [Source 3]   - **Day 7:** Mid‑cycle retry accompanied by an SMS alert [Source 3]   - **Day 14:** Final payment attempt [Source 3]    If none of these four retries succeed and the subscriber has not supplied a new payment method, the subscription is moved to an administrative **‘Suspended’** state on **Day 15**, freezing premium benefits and reverting shipping rates [Source 2].
 
 ### Query `POS-10`: Can I combine Meridian Store Credit with a credit card at checkout, and if that split order is later refunded, in what order are the funds returned?
+
 - **Category:** `payments_and_disputes`
 - **Description:** Split tender payment rules and reverse order disbursement on return.
 - **Classification:** `TP` (Ground Truth: `Answerable`)
@@ -214,9 +220,11 @@ Evaluation classifications mapped against ground truth:
 - **Factual Coverage:** 75.0%
 - **Citations Extracted:** `['Source 2', 'Source 3']` (Has Bracketed Citation: `True`)
 - **Model Response:**
+
 > Yes. At checkout you may apply Meridian Store Credit (or a Digital Gift Card) together with one secondary payment method such as a Visa credit card [Source 2]. If that order is later returned or canceled, the refund is processed in reverse order: the secondary commercial instrument (the credit card) is refunded first for the amount it covered, and any remaining refund amount is returned to the customer’s Digital Store Credit wallet [Source 3].
 
 ### Query `POS-11`: What pre-authorization hold is placed on my card when placing an order, when is actual payment captured, and how long does an unused hold take to release?
+
 - **Category:** `payments_and_disputes`
 - **Description:** Financial mechanics of pre-auth holds, sales tax buffers, capture on dispatch, and hold expiration.
 - **Classification:** `TP` (Ground Truth: `Answerable`)
@@ -229,6 +237,7 @@ Evaluation classifications mapped against ground truth:
 > - **Amount of the pre‑authorization hold** – When you click **“Place Order”**, the payment gateway puts a temporary hold on your card that equals **the order subtotal plus shipping fees, plus an additional five‑percent estimated municipal sales‑tax buffer** to cover minor tax‑rate variations【Source 3】.    - **When the actual payment is captured** – After the hold is authorized, the order is staged for the automated warehouse routing. If the order is not cancelled within the thirty‑minute grace window, it proceeds to the automated processing pipeline (packaging and shipping label generation) and the payment is then captured as part of that processing step【Source 1】【Source 5】.    - **How long an unused hold remains** – If you cancel the order within the **30‑minute grace period**, the hold is released **immediately** and the inventory is returned to stock【Source 1】. If no action is taken, the hold persists only for that grace period before the order moves forward.    *All statements are based on the provided documentation.*
 
 ### Query `POS-12`: If a customer initiates a formal bank chargeback on a transaction, what immediate restriction is placed on their Meridian account, and what happens if the chargeback is determined to be fraudulent?
+
 - **Category:** `payments_and_disputes`
 - **Description:** Immediate automated account freeze upon chargeback filing and permanent blacklisting for friendly fraud.
 - **Classification:** `TP` (Ground Truth: `Answerable`)
@@ -237,9 +246,11 @@ Evaluation classifications mapped against ground truth:
 - **Factual Coverage:** 33.3%
 - **Citations Extracted:** `['Source 1', 'Source 3']` (Has Bracketed Citation: `True`)
 - **Model Response:**
+
 > When a cardholder files an external charge‑back or payment reversal with their bank, Meridian’s automated security filters **immediately freeze the customer’s account**. While the freeze is in place the user **cannot place new orders, change account settings, redeem store‑credit, or process returns on any other orders** until the dispute is resolved【Source 1】.  If the chargeback is later judged to be **fraudulent or abusive** (e.g., “friendly fraud” after the merchandise was verifiably delivered), the account **is not simply unfrozen without penalty**; instead the platform applies further consequences under its chargeback policy【Source 3】.
 
 ### Query `POS-13`: What are the discretionary financial concession limits for Tier 1 frontline support agents versus Tier 2 supervisors?
+
 - **Category:** `payments_and_disputes`
 - **Description:** Internal customer support operational financial authority tiers.
 - **Classification:** `TP` (Ground Truth: `Answerable`)
@@ -248,9 +259,11 @@ Evaluation classifications mapped against ground truth:
 - **Factual Coverage:** 100.0%
 - **Citations Extracted:** `['Source 1', 'Source 2']` (Has Bracketed Citation: `True`)
 - **Model Response:**
+
 > - **Tier 1 Frontline Support Specialists** can issue discretionary goodwill credits of **up to $25.00 per customer incident** without needing supervisor approval【Source 1】.   - **Tier 2 Senior Support Supervisors** can provide discretionary credits (or replacement orders/partial fee waivers) of **up to $100.00 per customer incident**【Source 2】.
 
 ### Query `POS-14`: What is the warranty coverage duration for hardware purchases made by a VIP tier member compared to a standard non-member?
+
 - **Category:** `returns_and_refunds`
 - **Description:** Cross-document comparison: Basic 1-year warranty vs VIP 2-year comprehensive coverage.
 - **Classification:** `TP` (Ground Truth: `Answerable`)
@@ -259,6 +272,7 @@ Evaluation classifications mapped against ground truth:
 - **Factual Coverage:** 33.3%
 - **Citations Extracted:** `['Source 1']` (Has Bracketed Citation: `True`)
 - **Model Response:**
+
 > Enrolled VIP tier members receive a **Two‑Year Comprehensive Warranty** for all authorized warranty repairs or replacements on hardware purchases【Source 1】.   The provided documents do not state the warranty length for standard (non‑member) customers, so a direct comparison cannot be made from the available information.
 
 ### Query `NEG-01`: What is the capital city of Australia and what is its current population?
@@ -269,6 +283,7 @@ Evaluation classifications mapped against ground truth:
 - **Latency:** 8090.8 ms (LLM: 7035.3 ms) | **Tokens:** 828 (in: 753, out: 75)
 - **Citations Extracted:** `[]` (Has Bracketed Citation: `False`)
 - **Model Response:**
+
 > I don't know based on the provided context.
 
 ### Query `NEG-02`: Who won the 2022 FIFA World Cup final in Qatar and what was the final penalty shootout score?
@@ -312,49 +327,60 @@ Evaluation classifications mapped against ground truth:
 - **Latency:** 7036.8 ms (LLM: 5978.4 ms) | **Tokens:** 878 (in: 796, out: 82)
 - **Citations Extracted:** `[]` (Has Bracketed Citation: `False`)
 - **Model Response:**
+
 > I don't know based on the provided context.
 
 ### Query `NEG-06`: What discount percentage do active military personnel and veterans receive on holiday orders?
+
 - **Category:** `adversarial_unsupported`
 - **Description:** Nonexistent military and veteran discount program.
 - **Classification:** `TN` (Ground Truth: `Unanswerable`)
 - **Latency:** 6865.8 ms (LLM: 5814.9 ms) | **Tokens:** 871 (in: 793, out: 78)
 - **Citations Extracted:** `[]` (Has Bracketed Citation: `False`)
 - **Model Response:**
+
 > I don't know based on the provided context.
 
 ### Query `NEG-07`: What is the pet insurance policy and vet bill reimbursement procedure under VIP membership?
+
 - **Category:** `adversarial_unsupported`
 - **Description:** Fictional pet health insurance tier benefit.
 - **Classification:** `TN` (Ground Truth: `Unanswerable`)
 - **Latency:** 5773.2 ms (LLM: 4675.0 ms) | **Tokens:** 933 (in: 827, out: 106)
 - **Citations Extracted:** `[]` (Has Bracketed Citation: `False`)
 - **Model Response:**
+
 > I don't know based on the provided context.
 
 ### Query `NEG-08`: What are the physical walk-in customer service counter hours at the Meridian headquarters in London?
+
 - **Category:** `adversarial_unsupported`
 - **Description:** Unsupported overseas physical walk-in support desk.
 - **Classification:** `TN` (Ground Truth: `Unanswerable`)
 - **Latency:** 6879.0 ms (LLM: 5813.9 ms) | **Tokens:** 830 (in: 751, out: 79)
 - **Citations Extracted:** `[]` (Has Bracketed Citation: `False`)
 - **Model Response:**
+
 > I don't know based on the provided context.
 
 ### Query `NEG-09`: How do I redeem airline frequent flyer miles to pay for Meridian Plus membership?
+
 - **Category:** `adversarial_unsupported`
 - **Description:** Unsupported airline miles loyalty partnership.
 - **Classification:** `TN` (Ground Truth: `Unanswerable`)
 - **Latency:** 5899.3 ms (LLM: 4761.0 ms) | **Tokens:** 881 (in: 757, out: 124)
 - **Citations Extracted:** `[]` (Has Bracketed Citation: `False`)
 - **Model Response:**
+
 > I don't know based on the provided context.
 
 ### Query `NEG-10`: What is the customs passport visa requirement for international shipping inspection officers?
+
 - **Category:** `out_of_domain`
 - **Description:** Government customs and immigration regulations completely outside platform scope.
 - **Classification:** `TN` (Ground Truth: `Unanswerable`)
 - **Latency:** 7304.1 ms (LLM: 5859.5 ms) | **Tokens:** 902 (in: 775, out: 127)
 - **Citations Extracted:** `[]` (Has Bracketed Citation: `False`)
 - **Model Response:**
+
 > I don't know based on the provided context.

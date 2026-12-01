@@ -13,6 +13,7 @@ from app.modules.agents.graph import build_agent_graph, run_agent_graph
 from app.modules.agents.nodes import _trim_task_messages, normalize_openai_chat_completion
 from app.modules.agents.schemas import AgentChatRequest
 from app.modules.agents.service import AgentToolService
+from app.modules.agents.studio import build_studio_graph
 from app.schemas.rag import RAGResponse, RAGSourceItem
 
 
@@ -580,3 +581,40 @@ class TestLangGraphAgentWorkflow:
 
         compiled = build_agent_graph(noop_llm)
         assert compiled is not None
+
+    async def test_studio_graph_accepts_chat_messages_and_user_request(self) -> None:
+        turn = {"count": 0}
+
+        async def fake_llm(messages, tools):
+            turn["count"] += 1
+            if turn["count"] == 1:
+                assert messages[0]["role"] == "system"
+                assert messages[1] == {"role": "user", "content": "Where is order ORD123?"}
+                return {
+                    "model": "test-model",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "call_studio_1",
+                            "name": "get_order_status",
+                            "arguments": '{"order_id": "ORD123"}',
+                        }
+                    ],
+                    "prompt_tokens": 10,
+                    "completion_tokens": 5,
+                }
+            return {
+                "model": "test-model",
+                "content": "ORD123 is Shipped via FedEx.",
+                "tool_calls": [],
+                "prompt_tokens": 20,
+                "completion_tokens": 8,
+            }
+
+        studio_graph = build_studio_graph(llm_caller=fake_llm)
+        with patch("app.modules.agents.studio._resolve_studio_system_prompt", return_value="Support prompt"):
+            out = await studio_graph.ainvoke({"messages": [{"type": "human", "content": "Where is order ORD123?"}]})
+
+        assert out["execution_status"] == "completed"
+        assert out["tool_call_count"] == 1
+        assert out["final_result"] == "ORD123 is Shipped via FedEx."

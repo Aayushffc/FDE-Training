@@ -216,7 +216,7 @@ The LangGraph agent lives under `app/modules/agents/` and connects to the existi
 | `app/modules/agents/adapters/retrieval_adapter.py` | Non-blocking RAG bridge | `RetrievalAdapter` wrapping `app/services/rag_service.py` (`RAGService`) with per-call DB session lifecycle and JSON-safe normalization |
 | `app/modules/agents/nodes.py` | Graph nodes, routing, & tracing | `normalize_openai_chat_completion()`, `make_llm_node()`, `make_tool_node()` (async + `asyncio.wait_for`), `limit_reached_node()`, `should_continue()` |
 | `app/modules/agents/graph.py` | `StateGraph` compilation & runner | `build_agent_graph()`, `run_agent_graph()` (catches `GraphRecursionError`) |
-| `app/modules/agents/service.py` | FastAPI service facade | `AgentToolService` wired to `POST /v1/chat/tools` in `app/api/v1/endpoints/chat.py` |
+| `app/modules/agents/service.py` | FastAPI service facade | `AgentToolService` wired to `POST /v1/agent/run` in `app/api/v1/endpoints/agents.py` |
 
 ## 6. Agent Workflow Design
 
@@ -448,7 +448,7 @@ Each integrated component defines explicit schemas and error boundaries:
 
 | Integration Boundary | Input Contract | Output Contract | Error / Timeout Behavior |
 |---|---|---|---|
-| **FastAPI (`/v1/chat/tools`)** | `AgentChatRequest(message, provider)` | `AgentChatResponse(reply, provider, model, tool_calls, total_latency_ms, estimated_cost_usd)` | Maps `LLMProviderError` / `StructuredOutputValidationError` via `app_exception_handler` |
+| **FastAPI (`/v1/agent/run`)** | `AgentChatRequest(message, provider)` | `AgentChatResponse(reply, provider, model, execution_status, tool_calls, total_latency_ms, estimated_cost_usd)` | Maps `LLMProviderError` / `StructuredOutputValidationError` via `app_exception_handler` |
 | **Order Lookup (`get_order_status`)** | `OrderStatusArgs(order_id: str)` | `OrderDetails(order_id, status, carrier, tracking_number, estimated_delivery, items, total_usd)` | Unknown ID returns `status="NotFound"`; invalid args raise `StructuredOutputValidationError` (422) |
 | **Member A — RAG (`search_knowledge`)** | `SearchKnowledgeArgs(query, top_k, strategy)` -> `RAGRequest` | Normalized dict `{query, answer, is_grounded, citations, retrieval_strategy, sources}` | Grounded fallback (`is_grounded=False`) or structured error payload in `tool_node` |
 | **Member C — MCP Tools (Planned)** | JSON Schema validated arguments | Normalized dict `{status, data, metadata}` | Enforced `tool_timeout_seconds` (15s) and bounded retries |

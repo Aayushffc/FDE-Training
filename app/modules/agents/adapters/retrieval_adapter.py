@@ -3,6 +3,7 @@ import inspect
 from collections.abc import Callable
 from typing import Any
 
+from langsmith import traceable
 from sqlalchemy.orm import Session
 
 from app.db.session import get_session_factory
@@ -96,6 +97,7 @@ class RetrievalAdapter:
         finally:
             db.close()
 
+    @traceable(run_type="retriever", name="rag_search_knowledge")
     async def asearch_knowledge(
         self,
         *,
