@@ -78,7 +78,7 @@ sequenceDiagram
    - If `execution_status == "failed"` or no `tool_calls` were requested → routes to `END`.
    - If `tool_call_count >= max_tool_calls` → routes to `limit_reached_node` → `END`.
    - Otherwise → routes to `tool_node`.
-6. **Tool Execution Node (`tool_node` in `app/modules/agents/nodes.py` & `tools.py`):**
+6. **Tool Execution Node (`tool_node` in `app/modules/agents/nodes.py` & `app/modules/agents/tools/`):**
    - Iterates over every requested tool call, enforces `max_tool_calls` per call (even inside multi-tool batches), parses JSON arguments once, validates via Pydantic, and executes with `asyncio.wait_for(..., timeout=15.0)`.
    - Appends a `role="tool"` message with the exact `tool_call_id` (even on errors or skipped calls) and records a `ToolCallRecord` in `tool_results`.
    - Loops back to `llm_node` so the model reads the tool outputs and either calls another tool or produces the final user-facing reply.
@@ -94,11 +94,14 @@ Because `tool_choice="auto"` is sent to the LLM, the model decides dynamically w
 
 | Prompt Type | Example Input | Route Taken | Tools Executed | Where Data Comes From |
 |---|---|---|---|---|
-| **1. General / Greeting / Meta** | `"Hi, what can you help me with?"` | `llm_node -> END` | None (`tool_calls: []`) | System prompt (`agent_order_support` in PostgreSQL) + LLM general response |
-| **2. Order Lookup** | `"Where is my order ORD123?"` | `llm_node -> tool_node -> llm_node -> END` | `get_order_status` | In-memory `MOCK_ORDERS` dictionary in [tools.py](file:///d:/FDE_Training/week1/app/modules/agents/tools.py) (`ORD123`, `ORD-456`, `ORD-789`; any other ID returns `status="NotFound"`) |
-| **3. Policy / Product / Account Support** | `"How do I unlock a locked account?"` | `llm_node -> tool_node -> llm_node -> END` | `search_knowledge` | PostgreSQL `document_chunks` & `documents` tables via [retrieval_adapter.py](file:///d:/FDE_Training/week1/app/modules/agents/adapters/retrieval_adapter.py) -> `RAGService` (Gemini `gemini-embedding-001` query embedding + pgvector cosine & PostgreSQL FTS hybrid RRF + heuristic reranker + `rag/v1` DB prompt + LLM grounding synthesis) |
-| **4. Combined Order + Policy** | `"My order ORD123 arrived damaged, what is the return policy?"` | `llm_node -> tool_node -> llm_node -> tool_node -> llm_node -> END` | Turn 1: `get_order_status`<br/>Turn 2: `search_knowledge` | First `MOCK_ORDERS`, then PostgreSQL `document_chunks` via `RAGService`, combined by `llm_node` in Turn 3 |
-| **5. Out-of-Scope Policy Question** | `"What is your office lunch menu?"` | `llm_node -> tool_node -> llm_node -> END` *(if RAG searched)* | `search_knowledge` (optional) | `RAGService` returns `"I don't know based on the provided context."` (`is_grounded=false`), so agent refuses cleanly without inventing facts |
+| **1. General / Greeting (No Tool)** | `"Hi, what can you help me with?"` | `llm_node -> END` | None (`tool_calls: []`) | System prompt (`agent_order_support` in PostgreSQL) + LLM general response |
+| **2. Single Order Lookup** | `"Where is my order ORD123?"` | `llm_node -> tool_node -> llm_node -> END` | `get_order_status` | In-memory `MOCK_ORDERS` in [order_store.py](file:///d:/FDE_Training/week1/app/modules/agents/tools/order_store.py) via [get_order_status.py](file:///d:/FDE_Training/week1/app/modules/agents/tools/get_order_status.py) (`ORD123`, `ORD-456`, `ORD-789`; unknown IDs return `status="NotFound"`) |
+| **3. Filter / List Customer Orders** | `"Show all orders for alice@example.com"` | `llm_node -> tool_node -> llm_node -> END` | `list_customer_orders` | Filters `MOCK_ORDERS` by `customer_email` and/or `status` via [list_customer_orders.py](file:///d:/FDE_Training/week1/app/modules/agents/tools/list_customer_orders.py) |
+| **4. Update Shipping Address (Action)** | `"Change shipping address for ORD-789 to 500 Market St, San Francisco, CA 94105"` | `llm_node -> tool_node -> llm_node -> END` | `update_shipping_address` | Mutates `MOCK_ORDERS` via [update_shipping_address.py](file:///d:/FDE_Training/week1/app/modules/agents/tools/update_shipping_address.py) only if order status is `"Processing"` (`ORD-789`) |
+| **5. Create Support Ticket (Action)** | `"Open a high-priority ticket for damaged items in order ORD123"` | `llm_node -> tool_node -> llm_node -> END` | `create_support_ticket` | Generates `TKT-XXXXXX` and stores it in `MOCK_TICKETS` via [create_support_ticket.py](file:///d:/FDE_Training/week1/app/modules/agents/tools/create_support_ticket.py) |
+| **6. Policy / Account Support (RAG)** | `"How do I unlock a locked account?"` | `llm_node -> tool_node -> llm_node -> END` | `search_knowledge` | PostgreSQL `document_chunks` & `documents` via [search_knowledge.py](file:///d:/FDE_Training/week1/app/modules/agents/tools/search_knowledge.py) -> [retrieval_adapter.py](file:///d:/FDE_Training/week1/app/modules/agents/adapters/retrieval_adapter.py) -> `RAGService` |
+| **7. Multi-Tool Action Chain** | `"Check all orders for alice@example.com, update the Processing one to 500 Market St, Austin, TX 78702, and open a ticket about ORD123"` | Multiple `llm_node <-> tool_node` hops -> `END` | `list_customer_orders` -> `update_shipping_address` + `create_support_ticket` | Combines order lookup, address mutation, and ticket creation in one graph run |
+| **8. Out-of-Scope Policy Question** | `"What is your office lunch menu?"` | `llm_node -> tool_node -> llm_node -> END` *(if RAG searched)* | `search_knowledge` (optional) | `RAGService` returns `"I don't know based on the provided context."` (`is_grounded=false`), so agent refuses without inventing facts |
 
 ---
 
@@ -108,7 +111,8 @@ Because `tool_choice="auto"` is sent to the LLM, the model decides dynamically w
 |---|---|---|
 | **System Prompts** | PostgreSQL `prompt_categories` & `prompt_versions` (seeded by `scripts/seed_prompts.py`) | `agent_order_support` (agent instructions) and `rag/v1` (strict RAG citation/grounding instructions) |
 | **Knowledge Base** | PostgreSQL `documents` & `document_chunks` (seeded by `scripts/seed_chunk_data.py`) | Chunked support guides with 768-dim `pgvector` embeddings (`gemini-embedding-001`) and full-text search vectors |
-| **Mock Orders (Demo)** | `MOCK_ORDERS` in [tools.py](file:///d:/FDE_Training/week1/app/modules/agents/tools.py) | Demo records for `ORD123` (`Shipped` / FedEx), `ORD-456` (`Delivered` / UPS), `ORD-789` (`Processing` / DHL Express) |
+| **Mock Orders (Demo)** | `MOCK_ORDERS` in [order_store.py](file:///d:/FDE_Training/week1/app/modules/agents/tools/order_store.py) | `ORD123` (`Shipped`, `alice@example.com`), `ORD-456` (`Delivered`, `bob@example.com`), `ORD-789` (`Processing`, `alice@example.com`) |
+| **Mock Support Tickets (Demo)** | `MOCK_TICKETS` in [create_support_ticket.py](file:///d:/FDE_Training/week1/app/modules/agents/tools/create_support_ticket.py) | Created support/escalation tickets (`TKT-XXXXXX`, `status="Open"`, category, priority, order_id, timestamp) |
 | **Execution Config** | `AgentConfig` in [config.py](file:///d:/FDE_Training/week1/app/modules/agents/config.py) & `Settings` in [config.py](file:///d:/FDE_Training/week1/app/core/config.py) | `max_tool_calls=5`, `max_graph_steps=12`, `max_history_messages=20`, `tool_timeout_seconds=15.0`, API keys, model names |
 | **Observability Logs** | `logs/app.log` via [logging.py](file:///d:/FDE_Training/week1/app/core/logging.py) | Structured JSON `LLM_CALL` logs (provider, model, tokens, latency, USD cost, status) |
 
@@ -182,7 +186,35 @@ Returns the OpenAI-compatible function schemas (`AVAILABLE_TOOLS`), test order I
 
 ---
 
-## 7. Quick Test Commands
+## 7. Prompts to Test Every Tool (and Without Any Tool)
+
+Use these exact prompts in **Swagger** (`POST /v1/agent/run`), **LangGraph Studio** (`Chat` tab or `{"user_request": "..."}`), or **`curl`**:
+
+### A. Without Any Tool (`llm_node -> END`)
+- **Prompt:** `"Hi! What kinds of things can you help me with today?"`
+- **Expected:** `tool_calls: []`, `tool_call_count: 0`, fast single-turn reply.
+
+### B. Tool 1 — `get_order_status`
+- **Prompt (Shipped order):** `"Where is my order ORD123?"`
+- **Prompt (Unknown order edge case):** `"Can you check order ORD-9999?"` → Returns `status: "NotFound"` cleanly without inventing tracking info.
+
+### C. Tool 2 — `list_customer_orders`
+- **Prompt (By email):** `"What orders does alice@example.com have?"` → Lists `ORD123` and `ORD-789`.
+- **Prompt (By status):** `"Show me all orders that are currently Processing."` → Lists `ORD-789`.
+
+### D. Tool 3 — `update_shipping_address`
+- **Prompt (Allowed — `Processing` order):** `"Please update the shipping address for order ORD-789 to 500 Market St, San Francisco, CA 94105."` → Returns `updated: true`.
+- **Prompt (Blocked by business rule — `Shipped` order):** `"Change the delivery address for order ORD123 to 100 Broadway, New York, NY 10005."` → Returns `updated: false` because `ORD123` is already `Shipped`.
+
+### E. Tool 4 — `create_support_ticket`
+- **Prompt:** `"My keyboard in order ORD123 arrived with a broken keycap. Please create a high-priority support ticket for a replacement."` → Creates `TKT-XXXXXX` with `status: "Open"`, `category: "Returns & Refunds"` (or `"Shipping & Delivery"`), `priority: "High"`, `order_id: "ORD123"`.
+
+### F. Tool 5 — `search_knowledge` (RAG)
+- **Prompt:** `"How do I unlock a locked account?"` → Queries PostgreSQL hybrid RAG + reranker and answers with `[Source N]` citations.
+
+### G. Multi-Tool End-to-End Action Chain (3+ Tools in One Run)
+- **Prompt:** `"Look up all orders for alice@example.com, update the shipping address on her Processing order to 900 Congress Ave, Austin, TX 78701, and open a medium-priority support ticket asking to confirm the address change."`
+- **Expected:** `list_customer_orders` → `update_shipping_address` (`ORD-789`) → `create_support_ticket` (`ORD-789`) → final summary!
 
 ```powershell
 # 1. Start the API server
@@ -191,13 +223,11 @@ uv run dev
 # 2. Inspect registered tools and sample prompts
 curl.exe -s http://127.0.0.1:8000/v1/agent/tools
 
-# 3. Order lookup test
-curl.exe -s -X POST http://127.0.0.1:8000/v1/agent/run `
-  -H "Content-Type: application/json" `
-  -d '{"message": "Where is my order ORD123?", "provider": "groq"}'
+# 3. Inspect compiled graph Mermaid diagram
+curl.exe -s http://127.0.0.1:8000/v1/agent/graph
 
-# 4. Knowledge-base (RAG) test
+# 4. Run an action prompt (update address on Processing order ORD-789)
 curl.exe -s -X POST http://127.0.0.1:8000/v1/agent/run `
   -H "Content-Type: application/json" `
-  -d '{"message": "How do I unlock a locked account?", "provider": "groq"}'
+  -d '{"message": "Update the shipping address for order ORD-789 to 500 Market St, San Francisco, CA 94105.", "provider": "groq"}'
 ```

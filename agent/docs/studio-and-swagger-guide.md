@@ -75,7 +75,19 @@ Open the **Studio UI URL** in Chrome/Edge.
 - **Prompt:** `My order ORD123 arrived damaged. Check my order status and tell me the replacement policy.`
 - **What to watch:** `llm_node` → `tool_node` (`get_order_status`) → `llm_node` → `tool_node` (`search_knowledge`) → `llm_node` → `__end__`. Look at `tool_call_count` incrementing `0 -> 1 -> 2`!
 
-### Test 4 — Direct Answer (No Tool Needed)
+### Test 4 — List Customer Orders (`list_customer_orders`)
+- **Prompt:** `Show me all orders for alice@example.com.`
+- **What to watch:** `tool_node` calls `list_customer_orders`, returning both `ORD123` (`Shipped`) and `ORD-789` (`Processing`).
+
+### Test 5 — Update Shipping Address (`update_shipping_address`)
+- **Success prompt (`Processing` order):** `Update the shipping address for order ORD-789 to 500 Market St, San Francisco, CA 94105.` (`updated: true`)
+- **Business-rule rejection prompt (`Shipped` order):** `Change the shipping address on ORD123 to 100 Broadway, NY.` (`updated: false` — already shipped)
+
+### Test 6 — Create Support Ticket (`create_support_ticket`)
+- **Prompt:** `My order ORD123 arrived damaged. Please create a high-priority support ticket for a replacement.`
+- **What to watch:** `tool_node` creates a `TKT-XXXXXX` record in `MOCK_TICKETS` and returns the confirmation ID.
+
+### Test 7 — Direct Answer (No Tool Needed)
 - **Prompt:** `Hi, what can you help me with?`
 - **What to watch:** `llm_node` sees no tool is needed, skips `tool_node` completely, and goes straight to `__end__`.
 

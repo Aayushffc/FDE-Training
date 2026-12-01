@@ -36,11 +36,82 @@ class SearchKnowledgeArgs(BaseModel):
     )
 
 
+class ListCustomerOrdersArgs(BaseModel):
+    """Pydantic schema to validate arguments passed by the LLM for list_customer_orders."""
+
+    customer_email: str | None = Field(
+        default=None,
+        min_length=3,
+        max_length=120,
+        description="Optional customer email address to filter orders, e.g. alice@example.com",
+    )
+    status: Literal["Processing", "Shipped", "Delivered", "Cancelled"] | None = Field(
+        default=None,
+        description="Optional order status filter.",
+    )
+
+
+class UpdateShippingAddressArgs(BaseModel):
+    """Pydantic schema to validate arguments passed by the LLM for update_shipping_address."""
+
+    order_id: str = Field(
+        ...,
+        min_length=3,
+        max_length=50,
+        description="The unique order identifier to update, e.g. ORD-789",
+    )
+    new_address: str = Field(
+        ...,
+        min_length=5,
+        max_length=300,
+        description="The full new destination shipping address.",
+    )
+
+
+class CreateSupportTicketArgs(BaseModel):
+    """Pydantic schema to validate arguments passed by the LLM for create_support_ticket."""
+
+    subject: str = Field(
+        ...,
+        min_length=3,
+        max_length=150,
+        description="Short summary title for the support ticket.",
+    )
+    description: str = Field(
+        ...,
+        min_length=5,
+        max_length=1000,
+        description="Detailed explanation of the customer's issue or requested action.",
+    )
+    category: Literal[
+        "Shipping & Delivery",
+        "Returns & Refunds",
+        "Account & Security",
+        "Billing & Payments",
+        "General Inquiry",
+    ] = Field(
+        default="General Inquiry",
+        description="Support ticket category.",
+    )
+    priority: Literal["Low", "Medium", "High", "Urgent"] = Field(
+        default="Medium",
+        description="Ticket urgency level.",
+    )
+    order_id: str | None = Field(
+        default=None,
+        min_length=3,
+        max_length=50,
+        description="Optional related order ID, e.g. ORD123.",
+    )
+
+
 class OrderDetails(BaseModel):
     """Domain model representing order lookup output."""
 
     order_id: str
     status: str
+    customer_email: str | None = None
+    shipping_address: str | None = None
     carrier: str | None = None
     tracking_number: str | None = None
     estimated_delivery: str | None = None

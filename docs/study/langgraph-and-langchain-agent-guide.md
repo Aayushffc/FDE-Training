@@ -120,7 +120,7 @@ LangGraph runs `should_continue(state)`:
 3. Is `tool_call_count (0) >= max_tool_calls (5)`? No.
 → Returns **`"tool_node"`**.
 
-### Step 3 — `tool_node` Runs ([nodes.py](file:///d:/FDE_Training/week1/app/modules/agents/nodes.py) + [tools.py](file:///d:/FDE_Training/week1/app/modules/agents/tools.py))
+### Step 3 — `tool_node` Runs ([nodes.py](file:///d:/FDE_Training/week1/app/modules/agents/nodes.py) + [tools/](file:///d:/FDE_Training/week1/app/modules/agents/tools))
 `tool_node` loops through `state["tool_calls"]`, parses arguments, validates `OrderStatusArgs` with Pydantic, runs `get_order_status("ORD123")` under `asyncio.wait_for(..., timeout=15.0)`, and updates the whiteboard:
 ```json
 {
@@ -175,7 +175,7 @@ Now `llm_node` runs again. This time `state["messages"]` ends with the `"role": 
 | [config.py](file:///d:/FDE_Training/week1/app/modules/agents/config.py) | Central guardrails & defaults | `max_tool_calls=5`, `max_graph_steps=12`, `max_history_messages=20`, `tool_timeout_seconds=15.0`, `supported_providers=("groq", "openai")` |
 | [state.py](file:///d:/FDE_Training/week1/app/modules/agents/state.py) | Whiteboard definition | `AgentState` (`TypedDict`) + `create_initial_state()` |
 | [schemas.py](file:///d:/FDE_Training/week1/app/modules/agents/schemas.py) | Pydantic contracts | `OrderStatusArgs`, `SearchKnowledgeArgs`, `ToolCallRecord` (with `tool_call_id`), `AgentChatRequest`, `AgentChatResponse` |
-| [tools.py](file:///d:/FDE_Training/week1/app/modules/agents/tools.py) | Tool schemas & dispatchers | `AVAILABLE_TOOLS`, `parse_raw_arguments()`, `dispatch_tool_call_async()` (`@traceable`) |
+| [tools/](file:///d:/FDE_Training/week1/app/modules/agents/tools) | Modular tool package (`base.py`, `order_store.py`, `registry.py`, and 1 file per tool) | `AVAILABLE_TOOLS`, `parse_raw_arguments()`, `dispatch_tool_call_async()` (`@traceable`) |
 | [retrieval_adapter.py](file:///d:/FDE_Training/week1/app/modules/agents/adapters/retrieval_adapter.py) | Non-blocking RAG bridge | Wraps `RAGService` using `asyncio.to_thread()` + per-call DB session + JSON-safe output (`@traceable`) |
 | [nodes.py](file:///d:/FDE_Training/week1/app/modules/agents/nodes.py) | The graph workers & router | `make_llm_node` (with `_trim_task_messages` & defensive normalizer), async `make_tool_node` (sanitized errors + timeout), `limit_reached_node`, `should_continue` |
 | [graph.py](file:///d:/FDE_Training/week1/app/modules/agents/graph.py) | Graph wiring & runner | `build_agent_graph()`, `run_agent_graph()` (catches `GraphRecursionError`), `get_agent_graph_mermaid()` |

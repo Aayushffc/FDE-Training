@@ -34,11 +34,15 @@ async def list_agent_tools() -> dict:
     return {
         "available_tools": AVAILABLE_TOOLS,
         "mock_order_ids_for_testing": ["ORD123", "ORD-456", "ORD-789"],
+        "mock_customer_emails_for_testing": ["alice@example.com", "bob@example.com"],
         "example_prompts": {
-            "order_lookup": "Where is my order ORD123?",
-            "knowledge_base": "How do I unlock a locked account?",
-            "combined": "Check order ORD123 and tell me the return policy for damaged hardware.",
-            "direct_chat": "Hi, what can you help me with?",
+            "no_tool_direct_chat": "Hi, what can you help me with?",
+            "get_order_status": "Where is my order ORD123?",
+            "list_customer_orders": "List all orders for alice@example.com.",
+            "update_shipping_address": "Update the shipping address for order ORD-789 to 500 Market St, San Francisco, CA 94105.",
+            "create_support_ticket": "My order ORD123 arrived damaged. Please create a high-priority support ticket for a replacement.",
+            "search_knowledge": "How do I unlock a locked account?",
+            "multi_tool_workflow": "Check alice@example.com's processing order, tell me the return policy for electronics, and open a ticket if needed.",
         },
     }
 

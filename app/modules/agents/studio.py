@@ -64,26 +64,32 @@ def _resolve_studio_system_prompt() -> str:
 
 
 def prepare_studio_state(state: dict[str, Any]) -> dict[str, Any]:
-    """Normalize Studio partial inputs into a complete AgentState before llm_node."""
+    """
+    Normalize Studio partial inputs into a complete AgentState before llm_node.
+    Supports both Graph mode (updating `user_request`) and Chat mode (appending to `messages`),
+    both on brand-new threads and across multiple turns in the same Studio thread.
+    """
     cfg = default_agent_config
     provider = state.get("provider") or cfg.default_provider
     system_prompt = state.get("system_prompt") or _resolve_studio_system_prompt()
 
     raw_messages = state.get("messages") or []
     messages = [_normalize_studio_message(m) for m in raw_messages]
-
-    user_request = (state.get("user_request") or "").strip()
-    if not user_request:
-        for msg in reversed(messages):
-            if msg.get("role") == "user" and msg.get("content"):
-                user_request = str(msg["content"])
-                break
-
     if not messages or messages[0].get("role") != "system":
         messages = [{"role": "system", "content": system_prompt}, *messages]
 
-    if user_request and not any(m.get("role") == "user" for m in messages):
+    incoming_request = (state.get("user_request") or "").strip()
+    last_msg = messages[-1] if messages else None
+
+    if last_msg and last_msg.get("role") == "user" and str(last_msg.get("content") or "").strip():
+        # Chat mode (or explicit messages input): the trailing user message is the active request.
+        user_request = str(last_msg["content"]).strip()
+    elif incoming_request:
+        # Graph mode (including follow-up turns on an existing thread): append the new user_request.
+        user_request = incoming_request
         messages.append({"role": "user", "content": user_request})
+    else:
+        user_request = ""
 
     return {
         "task_id": state.get("task_id") or str(uuid4()),
@@ -94,10 +100,10 @@ def prepare_studio_state(state: dict[str, Any]) -> dict[str, Any]:
         "messages": messages,
         "tool_calls": [],
         "tool_results": state.get("tool_results") or [],
-        "tool_call_count": state.get("tool_call_count") or 0,
+        "tool_call_count": 0,
         "max_tool_calls": state.get("max_tool_calls") or cfg.max_tool_calls,
         "execution_status": "running",
-        "errors": state.get("errors") or [],
+        "errors": [],
         "final_result": None,
         "prompt_tokens": state.get("prompt_tokens") or 0,
         "completion_tokens": state.get("completion_tokens") or 0,
