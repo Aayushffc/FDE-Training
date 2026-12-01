@@ -4,12 +4,23 @@ from pydantic import ValidationError
 
 from app.core.exceptions import StructuredOutputValidationError
 from app.modules.agents.adapters.retrieval_adapter import RetrievalAdapter
-from app.modules.agents.schemas import OrderStatusArgs, SearchKnowledgeArgs
+from app.modules.agents.schemas import (
+    CreateSupportTicketArgs,
+    ListCustomerOrdersArgs,
+    OrderStatusArgs,
+    SearchKnowledgeArgs,
+    UpdateShippingAddressArgs,
+)
 from app.modules.agents.tools import (
     AVAILABLE_TOOLS,
+    MOCK_ORDERS,
+    MOCK_TICKETS,
     dispatch_tool_call,
+    execute_create_support_ticket,
     execute_get_order_status,
+    execute_list_customer_orders,
     execute_search_knowledge,
+    execute_update_shipping_address,
 )
 
 
@@ -62,9 +73,95 @@ class TestAgentToolsUnit:
         with pytest.raises(ValueError, match="Unknown tool"):
             dispatch_tool_call("nonexistent_tool", {})
 
-    def test_available_tools_contains_order_and_rag(self) -> None:
+    def test_available_tools_contains_all_five_tools(self) -> None:
         names = [tool["function"]["name"] for tool in AVAILABLE_TOOLS]
-        assert names == ["get_order_status", "search_knowledge"]
+        assert names == [
+            "get_order_status",
+            "search_knowledge",
+            "list_customer_orders",
+            "update_shipping_address",
+            "create_support_ticket",
+        ]
+
+    def test_list_customer_orders_filters_by_email_and_status(self) -> None:
+        all_alice = execute_list_customer_orders(
+            ListCustomerOrdersArgs(customer_email="alice@example.com")
+        )
+        assert all_alice["count"] == 2
+        assert {o["order_id"] for o in all_alice["orders"]} == {"ORD123", "ORD-789"}
+
+        processing_only = execute_list_customer_orders(
+            ListCustomerOrdersArgs(customer_email="alice@example.com", status="Processing")
+        )
+        assert processing_only["count"] == 1
+        assert processing_only["orders"][0]["order_id"] == "ORD-789"
+
+    def test_update_shipping_address_allows_processing_and_blocks_shipped(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setitem(
+            MOCK_ORDERS,
+            "ORD-789",
+            {**MOCK_ORDERS["ORD-789"]},
+        )
+
+        ok, latency = dispatch_tool_call(
+            "update_shipping_address",
+            {
+                "order_id": "ORD-789",
+                "new_address": "500 Market St, San Francisco, CA 94105",
+            },
+        )
+        assert ok["updated"] is True
+        assert ok["new_address"] == "500 Market St, San Francisco, CA 94105"
+        assert latency >= 0
+
+        blocked = execute_update_shipping_address(
+            UpdateShippingAddressArgs(
+                order_id="ORD123",
+                new_address="100 Broadway, New York, NY 10005",
+            )
+        )
+        assert blocked["updated"] is False
+        assert "Shipped" in blocked["reason"]
+
+        missing = execute_update_shipping_address(
+            UpdateShippingAddressArgs(
+                order_id="ORD-MISSING",
+                new_address="100 Broadway, New York, NY 10005",
+            )
+        )
+        assert missing["updated"] is False
+        assert "not found" in missing["reason"].lower()
+
+    def test_create_support_ticket_persists_ticket_record(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("app.modules.agents.tools.create_support_ticket.MOCK_TICKETS", {})
+        result, latency = dispatch_tool_call(
+            "create_support_ticket",
+            {
+                "subject": "Damaged mechanical keyboard",
+                "description": "Keycap arrived cracked in shipment ORD123.",
+                "category": "Returns & Refunds",
+                "priority": "High",
+                "order_id": "ord123",
+            },
+        )
+        assert result["ticket_id"].startswith("TKT-")
+        assert result["status"] == "Open"
+        assert result["order_id"] == "ORD123"
+        assert result["priority"] == "High"
+        assert latency >= 0
+
+        direct = execute_create_support_ticket(
+            CreateSupportTicketArgs(
+                subject="Account lockout review",
+                description="Customer locked out 3 times in 24h.",
+            )
+        )
+        assert direct["category"] == "General Inquiry"
+        assert direct["priority"] == "Medium"
 
     def test_search_knowledge_args_validation(self) -> None:
         args = SearchKnowledgeArgs(query="What is the return policy?", top_k=3, strategy="hybrid")

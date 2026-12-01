@@ -139,7 +139,7 @@ class TestMessageHistoryTrimming:
 class TestLangGraphAgentWorkflow:
     async def test_graph_direct_reply_without_tools(self) -> None:
         async def fake_llm(messages, tools):
-            assert len(tools) == 2
+            assert len(tools) == 5
             return {
                 "model": "test-model",
                 "content": "Hello! How can I help you today?",
@@ -618,3 +618,154 @@ class TestLangGraphAgentWorkflow:
         assert out["execution_status"] == "completed"
         assert out["tool_call_count"] == 1
         assert out["final_result"] == "ORD123 is Shipped via FedEx."
+
+    async def test_studio_graph_appends_new_user_request_on_reused_thread(self) -> None:
+        observed_messages = []
+        turn = {"count": 0}
+
+        async def fake_llm(messages, tools):
+            observed_messages.append(list(messages))
+            turn["count"] += 1
+            if turn["count"] == 1:
+                return {
+                    "model": "test-model",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "call_studio_2",
+                            "name": "get_order_status",
+                            "arguments": '{"order_id": "ORD123"}',
+                        }
+                    ],
+                    "prompt_tokens": 15,
+                    "completion_tokens": 6,
+                }
+            return {
+                "model": "test-model",
+                "content": "ORD123 is Shipped via FedEx.",
+                "tool_calls": [],
+                "prompt_tokens": 25,
+                "completion_tokens": 10,
+            }
+
+        studio_graph = build_studio_graph(llm_caller=fake_llm)
+        prior_thread_state = {
+            "user_request": "Where is order ORD123?",
+            "messages": [
+                {"role": "system", "content": "Support prompt"},
+                {"role": "user", "content": "Hello. What can you help me with?"},
+                {"role": "assistant", "content": "I can help with orders and policies."},
+            ],
+        }
+        with patch("app.modules.agents.studio._resolve_studio_system_prompt", return_value="Support prompt"):
+            out = await studio_graph.ainvoke(prior_thread_state)
+
+        assert observed_messages[0][-1] == {"role": "user", "content": "Where is order ORD123?"}
+        assert out["execution_status"] == "completed"
+        assert out["tool_call_count"] == 1
+        assert out["final_result"] == "ORD123 is Shipped via FedEx."
+
+    async def test_studio_graph_chat_mode_updates_stale_user_request(self) -> None:
+        async def fake_llm(messages, tools):
+            assert messages[-1] == {"role": "user", "content": "Where is order ORD123?"}
+            return {
+                "model": "test-model",
+                "content": "Checking ORD123.",
+                "tool_calls": [],
+                "prompt_tokens": 10,
+                "completion_tokens": 5,
+            }
+
+        studio_graph = build_studio_graph(llm_caller=fake_llm)
+        chat_mode_state = {
+            "user_request": "Hello. What can you help me with?",
+            "messages": [
+                {"role": "system", "content": "Support prompt"},
+                {"role": "user", "content": "Hello. What can you help me with?"},
+                {"role": "assistant", "content": "I can help with orders and policies."},
+                {"type": "human", "content": "Where is order ORD123?"},
+            ],
+        }
+        with patch("app.modules.agents.studio._resolve_studio_system_prompt", return_value="Support prompt"):
+            out = await studio_graph.ainvoke(chat_mode_state)
+
+        assert out["user_request"] == "Where is order ORD123?"
+        assert out["final_result"] == "Checking ORD123."
+
+    async def test_graph_multi_tool_list_update_and_ticket_action_chain(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from app.modules.agents.tools import MOCK_ORDERS
+
+        monkeypatch.setitem(MOCK_ORDERS, "ORD-789", {**MOCK_ORDERS["ORD-789"]})
+        monkeypatch.setattr("app.modules.agents.tools.create_support_ticket.MOCK_TICKETS", {})
+
+        turn = {"count": 0}
+
+        async def fake_llm(messages, tools):
+            turn["count"] += 1
+            if turn["count"] == 1:
+                return {
+                    "model": "test-model",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "call_list",
+                            "name": "list_customer_orders",
+                            "arguments": {"customer_email": "alice@example.com", "status": "Processing"},
+                        }
+                    ],
+                    "prompt_tokens": 20,
+                    "completion_tokens": 10,
+                }
+            if turn["count"] == 2:
+                return {
+                    "model": "test-model",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "call_addr",
+                            "name": "update_shipping_address",
+                            "arguments": {
+                                "order_id": "ORD-789",
+                                "new_address": "900 Congress Ave, Austin, TX 78701",
+                            },
+                        },
+                        {
+                            "id": "call_tkt",
+                            "name": "create_support_ticket",
+                            "arguments": {
+                                "subject": "Address update confirmation",
+                                "description": "Updated ORD-789 shipping address per customer request.",
+                                "category": "Shipping & Delivery",
+                                "priority": "Medium",
+                                "order_id": "ORD-789",
+                            },
+                        },
+                    ],
+                    "prompt_tokens": 40,
+                    "completion_tokens": 20,
+                }
+            return {
+                "model": "test-model",
+                "content": "Updated ORD-789 shipping address and opened confirmation ticket.",
+                "tool_calls": [],
+                "prompt_tokens": 60,
+                "completion_tokens": 15,
+            }
+
+        state = await run_agent_graph(
+            llm_caller=fake_llm,
+            user_request="Update Alice's processing order to 900 Congress Ave and open a confirmation ticket.",
+            system_prompt="Support agent",
+        )
+
+        assert state["execution_status"] == "completed"
+        assert state["tool_call_count"] == 3
+        assert [r["tool_name"] for r in state["tool_results"]] == [
+            "list_customer_orders",
+            "update_shipping_address",
+            "create_support_ticket",
+        ]
+        assert state["tool_results"][1]["result"]["updated"] is True
+        assert state["tool_results"][2]["result"]["ticket_id"].startswith("TKT-")

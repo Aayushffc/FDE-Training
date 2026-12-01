@@ -13,10 +13,19 @@ class TestAgentEndpoints:
         data = response.json()
         assert "available_tools" in data
         tool_names = [t["function"]["name"] for t in data["available_tools"]]
-        assert tool_names == ["get_order_status", "search_knowledge"]
+        assert tool_names == [
+            "get_order_status",
+            "search_knowledge",
+            "list_customer_orders",
+            "update_shipping_address",
+            "create_support_ticket",
+        ]
         assert "ORD123" in data["mock_order_ids_for_testing"]
-        assert "order_lookup" in data["example_prompts"]
-        assert "knowledge_base" in data["example_prompts"]
+        assert "alice@example.com" in data["mock_customer_emails_for_testing"]
+        assert "get_order_status" in data["example_prompts"]
+        assert "search_knowledge" in data["example_prompts"]
+        assert "create_support_ticket" in data["example_prompts"]
+        assert "no_tool_direct_chat" in data["example_prompts"]
 
     def test_legacy_chat_tools_endpoint_removed(self, client: TestClient) -> None:
         assert client.get("/v1/chat/tools").status_code == 404
