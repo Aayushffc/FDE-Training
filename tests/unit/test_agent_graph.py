@@ -5,12 +5,24 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from langgraph.checkpoint.memory import MemorySaver
+
 from app.core.config import Settings
 from app.core.exceptions import LLMProviderError
 from app.modules.agents.adapters.retrieval_adapter import RetrievalAdapter
 from app.modules.agents.config import AgentConfig
-from app.modules.agents.graph import build_agent_graph, run_agent_graph
-from app.modules.agents.nodes import _trim_task_messages, normalize_openai_chat_completion
+from app.modules.agents.graph import (
+    build_agent_graph,
+    get_agent_task_snapshot,
+    resume_agent_graph,
+    run_agent_graph,
+)
+from app.modules.agents.nodes import (
+    _trim_task_messages,
+    _validate_approval_decision,
+    make_tool_node,
+    normalize_openai_chat_completion,
+)
 from app.modules.agents.schemas import AgentChatRequest
 from app.modules.agents.service import AgentToolService
 from app.modules.agents.studio import build_studio_graph
@@ -139,7 +151,7 @@ class TestMessageHistoryTrimming:
 class TestLangGraphAgentWorkflow:
     async def test_graph_direct_reply_without_tools(self) -> None:
         async def fake_llm(messages, tools):
-            assert len(tools) == 5
+            assert len(tools) == 6
             return {
                 "model": "test-model",
                 "content": "Hello! How can I help you today?",
@@ -417,8 +429,8 @@ class TestLangGraphAgentWorkflow:
             }
             assert err_2 == {
                 "error": True,
-                "code": "TOOL_EXECUTION_FAILED",
-                "message": "The requested operation could not be completed.",
+                "code": "RETRIEVAL_UNAVAILABLE",
+                "message": "Knowledge base retrieval is currently unavailable.",
             }
             # Ensure sensitive DB URI / internal exception details are NOT leaked to the model
             assert "secret-db-host" not in messages[-1]["content"]
@@ -754,18 +766,414 @@ class TestLangGraphAgentWorkflow:
                 "completion_tokens": 15,
             }
 
-        state = await run_agent_graph(
+        cp = MemorySaver()
+        paused = await run_agent_graph(
             llm_caller=fake_llm,
             user_request="Update Alice's processing order to 900 Congress Ave and open a confirmation ticket.",
             system_prompt="Support agent",
+            thread_id="thread-mixed-approval",
+            checkpointer=cp,
         )
 
-        assert state["execution_status"] == "completed"
-        assert state["tool_call_count"] == 3
-        assert [r["tool_name"] for r in state["tool_results"]] == [
+        # Should pause at approval_node because update_shipping_address requires approval
+        assert paused["execution_status"] == "awaiting_approval"
+        assert paused["pending_approval"]["actions"][0]["tool_name"] == "update_shipping_address"
+
+        resumed = await resume_agent_graph(
+            llm_caller=fake_llm,
+            thread_id="thread-mixed-approval",
+            decision={"approved": True},
+            checkpointer=cp,
+        )
+
+        assert paused["execution_status"] == "awaiting_approval"
+        assert resumed["execution_status"] == "completed"
+        assert resumed["tool_call_count"] == 3
+        assert [r["tool_name"] for r in resumed["tool_results"]] == [
             "list_customer_orders",
             "update_shipping_address",
             "create_support_ticket",
         ]
-        assert state["tool_results"][1]["result"]["updated"] is True
-        assert state["tool_results"][2]["result"]["ticket_id"].startswith("TKT-")
+        assert resumed["tool_results"][1]["result"]["updated"] is True
+        assert resumed["tool_results"][2]["result"]["ticket_id"].startswith("TKT-")
+
+    async def test_graph_handles_llm_provider_unavailable_gracefully(self) -> None:
+        async def failing_llm(messages, tools):
+            raise LLMProviderError("groq", "Groq service unavailable (gsk_secret_key)", status_code=503)
+
+        state = await run_agent_graph(
+            llm_caller=failing_llm,
+            user_request="Where is order ORD123?",
+            system_prompt="Support agent",
+            checkpointer=MemorySaver(),
+        )
+
+        assert state["execution_status"] == "failed"
+        assert "temporarily unavailable" in (state["final_result"] or "").lower()
+        assert len(state["errors"]) == 1
+        assert "gsk_secret_key" not in state["errors"][0]
+        assert state["trace"][-1]["status"] == "error"
+
+    async def test_service_retries_transient_rate_limit_once(self, mock_settings: Settings) -> None:
+        import httpx
+        from groq import RateLimitError
+
+        req = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+        rate_err = RateLimitError(
+            "Rate limit exceeded",
+            response=httpx.Response(429, request=req),
+            body=None,
+        )
+        ok_resp = SimpleNamespace(
+            model="openai/gpt-oss-120b",
+            choices=[SimpleNamespace(message=SimpleNamespace(content="Recovered after retry!"))],
+            usage=SimpleNamespace(prompt_tokens=20, completion_tokens=8),
+        )
+
+        mock_prompt_svc = MagicMock()
+        mock_prompt_svc.get_system_prompt.return_value = "Support prompt"
+        service = AgentToolService(
+            prompt_service=mock_prompt_svc,
+            config=AgentConfig(max_llm_retries=1, llm_retry_delay_seconds=0.0),
+            checkpointer=MemorySaver(),
+        )
+
+        with patch("app.modules.agents.service.AsyncGroq") as mock_cls:
+            inst = AsyncMock()
+            mock_cls.return_value.__aenter__.return_value = inst
+            inst.chat.completions.create.side_effect = [rate_err, ok_resp]
+
+            resp = await service.execute_agent_chat(
+                AgentChatRequest(message="Hi", provider="groq")
+            )
+
+        assert resp.execution_status == "completed"
+        assert resp.reply == "Recovered after retry!"
+        assert inst.chat.completions.create.await_count == 2
+
+    async def test_graph_handles_rag_unavailable_and_records_audit_failure(self) -> None:
+        mock_adapter = MagicMock(spec=RetrievalAdapter)
+        mock_adapter.asearch_knowledge = AsyncMock(
+            side_effect=ConnectionError("PostgreSQL connection refused")
+        )
+
+        turn = {"count": 0}
+
+        async def fake_llm(messages, tools):
+            turn["count"] += 1
+            if turn["count"] == 1:
+                return {
+                    "model": "test-model",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "call_rag_down",
+                            "name": "search_knowledge",
+                            "arguments": '{"query": "unlock account"}',
+                        }
+                    ],
+                    "prompt_tokens": 15,
+                    "completion_tokens": 5,
+                }
+            payload = json.loads(messages[-1]["content"])
+            assert payload["code"] == "RETRIEVAL_UNAVAILABLE"
+            return {
+                "model": "test-model",
+                "content": "Knowledge base is currently unavailable.",
+                "tool_calls": [],
+                "prompt_tokens": 30,
+                "completion_tokens": 10,
+            }
+
+        state = await run_agent_graph(
+            llm_caller=fake_llm,
+            user_request="How do I unlock my account?",
+            system_prompt="Support",
+            retrieval_adapter=mock_adapter,
+            checkpointer=MemorySaver(),
+        )
+
+        assert state["execution_status"] == "completed"
+        assert len(state["tool_executions"]) == 1
+        rec = state["tool_executions"][0]
+        assert rec["tool_call_id"] == "call_rag_down"
+        assert rec["status"] == "failed"
+        assert rec["approval_required"] is False
+        assert rec["approval_status"] == "not_required"
+        assert rec["started_at"] is not None
+        assert rec["completed_at"] is not None
+        assert rec["execution_latency_ms"] >= 0
+        assert "unavailable" in (rec["error"] or "").lower()
+
+    async def test_approval_workflow_pause_reject_and_approve_with_audit_trail(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from app.modules.agents.tools import MOCK_ORDERS
+
+        monkeypatch.setitem(MOCK_ORDERS, "ORD-789", {**MOCK_ORDERS["ORD-789"]})
+        original_addr = MOCK_ORDERS["ORD-789"]["shipping_address"]
+
+        def make_scripted_llm():
+            calls = {"count": 0}
+
+            async def scripted_llm(messages, tools):
+                calls["count"] += 1
+                if calls["count"] == 1:
+                    return {
+                        "model": "test-model",
+                        "content": None,
+                        "tool_calls": [
+                            {
+                                "id": "call_sensitive_1",
+                                "name": "update_shipping_address",
+                                "arguments": {
+                                    "order_id": "ORD-789",
+                                    "new_address": "123 New Street, Austin, TX 78702",
+                                },
+                            }
+                        ],
+                        "prompt_tokens": 25,
+                        "completion_tokens": 12,
+                    }
+                last_tool_payload = json.loads(messages[-1]["content"])
+                if last_tool_payload.get("rejected"):
+                    return {
+                        "model": "test-model",
+                        "content": "Your address change was rejected and was not applied.",
+                        "tool_calls": [],
+                        "prompt_tokens": 40,
+                        "completion_tokens": 10,
+                    }
+                return {
+                    "model": "test-model",
+                    "content": "Address updated to 123 New Street, Austin, TX 78702.",
+                    "tool_calls": [],
+                    "prompt_tokens": 40,
+                    "completion_tokens": 10,
+                }
+
+            return scripted_llm
+
+        # 1. Rejection path
+        cp_reject = MemorySaver()
+        llm_reject = make_scripted_llm()
+        paused_rej = await run_agent_graph(
+            llm_caller=llm_reject,
+            user_request="Change ORD-789 address to 123 New Street",
+            system_prompt="Support",
+            thread_id="thread-reject-1",
+            checkpointer=cp_reject,
+        )
+        assert paused_rej["execution_status"] == "awaiting_approval"
+        assert paused_rej["tool_executions"][0]["status"] == "pending"
+        assert paused_rej["tool_executions"][0]["approval_required"] is True
+        assert paused_rej["tool_executions"][0]["approval_status"] == "pending"
+        assert MOCK_ORDERS["ORD-789"]["shipping_address"] == original_addr
+
+        snap = await get_agent_task_snapshot("thread-reject-1", checkpointer=cp_reject)
+        assert snap is not None
+        assert snap["next_nodes"] == ["approval_node"]
+        assert snap["state"]["execution_status"] == "awaiting_approval"
+
+        resumed_rej = await resume_agent_graph(
+            llm_caller=llm_reject,
+            thread_id="thread-reject-1",
+            decision={"approved": False, "reason": "Address unverified"},
+            checkpointer=cp_reject,
+        )
+        assert resumed_rej["execution_status"] == "completed"
+        assert "rejected" in (resumed_rej["final_result"] or "").lower()
+        assert MOCK_ORDERS["ORD-789"]["shipping_address"] == original_addr
+        rej_rec = resumed_rej["tool_executions"][0]
+        assert rej_rec["status"] == "rejected"
+        assert rej_rec["approval_status"] == "rejected"
+        assert rej_rec["error"] == "Address unverified"
+
+        # 2. Approval path (executes exactly once)
+        cp_approve = MemorySaver()
+        llm_approve = make_scripted_llm()
+        paused_app = await run_agent_graph(
+            llm_caller=llm_approve,
+            user_request="Change ORD-789 address to 123 New Street",
+            system_prompt="Support",
+            thread_id="thread-approve-1",
+            checkpointer=cp_approve,
+        )
+        assert paused_app["execution_status"] == "awaiting_approval"
+        assert MOCK_ORDERS["ORD-789"]["shipping_address"] == original_addr
+
+        resumed_app = await resume_agent_graph(
+            llm_caller=llm_approve,
+            thread_id="thread-approve-1",
+            decision={"approved": True},
+            checkpointer=cp_approve,
+        )
+        assert resumed_app["execution_status"] == "completed"
+        assert MOCK_ORDERS["ORD-789"]["shipping_address"] == "123 New Street, Austin, TX 78702"
+        app_rec = resumed_app["tool_executions"][0]
+        assert app_rec["status"] == "completed"
+        assert app_rec["approval_required"] is True
+        assert app_rec["approval_status"] == "approved"
+        assert app_rec["started_at"] is not None
+        assert app_rec["completed_at"] is not None
+        assert app_rec["execution_latency_ms"] >= 0
+
+    async def test_tool_node_blocks_unapproved_sensitive_tool_defense_in_depth(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from app.modules.agents.tools import MOCK_ORDERS
+
+        monkeypatch.setitem(MOCK_ORDERS, "ORD-789", {**MOCK_ORDERS["ORD-789"]})
+        original_addr = MOCK_ORDERS["ORD-789"]["shipping_address"]
+
+        node = make_tool_node()
+        out = await node(
+            {
+                "task_id": "t-sec",
+                "messages": [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}],
+                "tool_calls": [
+                    {
+                        "id": "call_bypass",
+                        "name": "update_shipping_address",
+                        "arguments": {"order_id": "ORD-789", "new_address": "Hacker St"},
+                    }
+                ],
+                "approval_decisions": {},
+                "tool_results": [],
+                "tool_executions": [],
+                "tool_call_count": 0,
+                "max_tool_calls": 5,
+                "errors": [],
+                "trace": [],
+            }  # type: ignore[arg-type]
+        )
+
+        assert MOCK_ORDERS["ORD-789"]["shipping_address"] == original_addr
+        assert out["tool_executions"][0]["status"] == "rejected"
+        assert json.loads(out["messages"][-1]["content"])["code"] == "APPROVAL_REQUIRED"
+
+    async def test_cancel_order_approval_reject_and_audit_trail(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from app.modules.agents.tools import MOCK_ORDERS
+
+        monkeypatch.setitem(MOCK_ORDERS, "ORD123", {**MOCK_ORDERS["ORD123"]})
+        assert MOCK_ORDERS["ORD123"]["status"] == "Shipped"
+
+        def make_cancel_llm():
+            turns = {"count": 0}
+
+            async def cancel_llm(messages, tools):
+                turns["count"] += 1
+                if turns["count"] == 1:
+                    return {
+                        "model": "test-model",
+                        "content": None,
+                        "tool_calls": [
+                            {
+                                "id": "call_cancel_1",
+                                "name": "cancel_order",
+                                "arguments": {"order_id": "ORD123", "reason": "No longer needed"},
+                            }
+                        ],
+                        "prompt_tokens": 20,
+                        "completion_tokens": 10,
+                    }
+                last_payload = json.loads(messages[-1]["content"])
+                if last_payload.get("rejected"):
+                    return {
+                        "model": "test-model",
+                        "content": "Order ORD123 was not cancelled because the request was rejected.",
+                        "tool_calls": [],
+                        "prompt_tokens": 30,
+                        "completion_tokens": 10,
+                    }
+                return {
+                    "model": "test-model",
+                    "content": "Order ORD123 has been cancelled.",
+                    "tool_calls": [],
+                    "prompt_tokens": 30,
+                    "completion_tokens": 8,
+                }
+
+            return cancel_llm
+
+        # Rejected cancellation must not mutate order status
+        cp_rej = MemorySaver()
+        llm_rej = make_cancel_llm()
+        paused = await run_agent_graph(
+            llm_caller=llm_rej,
+            user_request="Please cancel my order ORD123.",
+            system_prompt="Support",
+            thread_id="task_cancel_rej",
+            checkpointer=cp_rej,
+        )
+        assert paused["execution_status"] == "awaiting_approval"
+        assert MOCK_ORDERS["ORD123"]["status"] == "Shipped"
+
+        rejected_out = await resume_agent_graph(
+            llm_caller=llm_rej,
+            thread_id="task_cancel_rej",
+            decision={"approved": False, "reason": "Item already in transit"},
+            checkpointer=cp_rej,
+        )
+        assert rejected_out["execution_status"] == "completed"
+        assert MOCK_ORDERS["ORD123"]["status"] == "Shipped"
+        assert rejected_out["tool_executions"][0]["approval_status"] == "rejected"
+        assert rejected_out["tool_executions"][0]["status"] == "rejected"
+
+        # Approved cancellation mutates status and populates full audit fields
+        cp_app = MemorySaver()
+        llm_app = make_cancel_llm()
+        paused_app = await run_agent_graph(
+            llm_caller=llm_app,
+            user_request="Please cancel my order ORD123.",
+            system_prompt="Support",
+            thread_id="task_cancel_app",
+            checkpointer=cp_app,
+        )
+        assert paused_app["execution_status"] == "awaiting_approval"
+
+        approved_out = await resume_agent_graph(
+            llm_caller=llm_app,
+            thread_id="task_cancel_app",
+            decision={"approved": True},
+            checkpointer=cp_app,
+        )
+        assert approved_out["execution_status"] == "completed"
+        assert MOCK_ORDERS["ORD123"]["status"] == "Cancelled"
+
+        audit = approved_out["tool_executions"][0]
+        assert audit["task_id"] == "task_cancel_app"
+        assert audit["user_request"] == "Please cancel my order ORD123."
+        assert audit["tool_name"] == "cancel_order"
+        assert audit["arguments"] == {"order_id": "ORD123", "reason": "No longer needed"}
+        assert audit["approval_required"] is True
+        assert audit["approval_status"] == "approved"
+        assert audit["status"] == "completed"
+        assert audit["tool_result"]["success"] is True
+        assert audit["timestamp"] is not None
+
+    @pytest.mark.parametrize(
+        "raw,expected_approved",
+        [
+            ("approve", True),
+            ("YES", True),
+            ("true", True),
+            ('{"approved": true, "reason": "Verified in Studio"}', True),
+            ("reject", False),
+            ("no", False),
+            ("false", False),
+            ('{"approved": false, "reason": "Wrong order"}', False),
+            ("maybe", False),
+            ("", False),
+            (None, False),
+        ],
+    )
+    def test_validate_approval_decision_supports_studio_strings_and_fails_closed(
+        self, raw, expected_approved: bool
+    ) -> None:
+        approved, reason = _validate_approval_decision(raw)
+        assert approved is expected_approved
+        if not approved:
+            assert reason is not None
