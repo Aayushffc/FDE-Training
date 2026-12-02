@@ -1,15 +1,22 @@
 from typing import Any
 
 from app.modules.agents.schemas import UpdateShippingAddressArgs
-from app.modules.agents.tools.order_store import MOCK_ORDERS, find_order_record
+from app.modules.agents.tools.order_store import (
+    MOCK_ORDERS,
+    PRE_SHIPPED_STATUSES,
+    find_order_record,
+)
 
 UPDATE_SHIPPING_ADDRESS_TOOL_SCHEMA = {
     "type": "function",
     "function": {
         "name": "update_shipping_address",
         "description": (
-            "Update the destination shipping address for an order. Only orders currently "
-            "in 'Processing' status can have their shipping address modified."
+            "Update the destination shipping address for an order (requires human approval before execution). "
+            f"Only pre-shipped orders ({' or '.join(PRE_SHIPPED_STATUSES)}) can have their address modified; "
+            "once Shipped, Out for Delivery, Delivered, Cancelled, or Returned, address changes are blocked. "
+            "Always call this tool when the user asks to change a shipping address and provides a new address "
+            "so the backend and human approval workflow enforce eligibility."
         ),
         "parameters": {
             "type": "object",
@@ -42,7 +49,7 @@ def execute_update_shipping_address(args: UpdateShippingAddressArgs) -> dict[str
 
     key, order_data = found
     current_status = order_data.get("status")
-    if current_status != "Processing":
+    if current_status not in PRE_SHIPPED_STATUSES:
         return {
             "updated": False,
             "order_id": order_data["order_id"],
@@ -50,7 +57,8 @@ def execute_update_shipping_address(args: UpdateShippingAddressArgs) -> dict[str
             "current_address": order_data.get("shipping_address"),
             "reason": (
                 f"Shipping address cannot be changed because order '{order_data['order_id']}' "
-                f"is already '{current_status}'."
+                f"is in '{current_status}' status (address changes are only allowed before shipment: "
+                f"{', '.join(PRE_SHIPPED_STATUSES)})."
             ),
         }
 

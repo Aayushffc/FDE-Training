@@ -12,7 +12,7 @@ This guide explains how to launch **FastAPI Swagger UI** and **LangGraph Studio 
 | **LangGraph Dev + Studio** | `uv run langgraph dev` | `2024` | Interactive graph visual debugger, live state per node, time-travel/replay | [langgraph.json](file:///d:/FDE_Training/week1/langgraph.json) → [studio.py](file:///d:/FDE_Training/week1/app/modules/agents/studio.py) |
 | **LangSmith Dashboard** | Automatic via `.env` | Cloud | Full nested trace waterfall (`CustomerSupportAgent` → `llm_node` → `groq_chat_completion` → `tool_node` → `rag_search_knowledge`) | Project `FDE-Learning` at `https://smith.langchain.com` |
 
-Because FastAPI runs on port **`8000`** and LangGraph Dev runs on port **`2024`**, they run **simultaneously with zero port conflicts** and share the same `.env`, PostgreSQL database, `RAGService`, and `tools.py`.
+Because FastAPI runs on port **`8000`** and LangGraph Dev runs on port **`2024`**, they run **simultaneously with zero port conflicts** and share the same `.env`, PostgreSQL database, `RAGService`, and `app/modules/agents/tools/`.
 
 ---
 
@@ -76,12 +76,34 @@ Open the **Studio UI URL** in Chrome/Edge.
 - **What to watch:** `llm_node` → `tool_node` (`get_order_status`) → `llm_node` → `tool_node` (`search_knowledge`) → `llm_node` → `__end__`. Look at `tool_call_count` incrementing `0 -> 1 -> 2`!
 
 ### Test 4 — List Customer Orders (`list_customer_orders`)
-- **Prompt:** `Show me all orders for alice@example.com.`
-- **What to watch:** `tool_node` calls `list_customer_orders`, returning both `ORD123` (`Shipped`) and `ORD-789` (`Processing`).
+- **Prompt (By email):** `Show me all orders for carol@example.com.` (or `alice@example.com`, `bob@example.com`, `dave@example.com`)
+- **Prompt (By status):** `List all orders that are Out for Delivery.` (supports `Pending`, `Processing`, `Shipped`, `Out for Delivery`, `Delivered`, `Cancelled`, `Returned`)
+- **What to watch:** `tool_node` calls `list_customer_orders`, returning `ORD-101` (`Pending`) and `ORD-202` (`Out for Delivery`) for Carol.
 
-### Test 5 — Update Shipping Address (`update_shipping_address`)
-- **Success prompt (`Processing` order):** `Update the shipping address for order ORD-789 to 500 Market St, San Francisco, CA 94105.` (`updated: true`)
-- **Business-rule rejection prompt (`Shipped` order):** `Change the shipping address on ORD123 to 100 Broadway, NY.` (`updated: false` — already shipped)
+### Test 5 — Update Shipping Address (`update_shipping_address`, Approval-Gated, Pre-Shipped Only)
+- **Prompt (Allowed — `Pending` or `Processing`):** `Update the shipping address for order ORD-789 to 500 Market St, San Francisco, CA 94105.` (also works for `ORD-101`; blocked after approval for `ORD123`/`ORD-202`/`ORD-456`/`ORD-303`/`ORD-404` because address edits are only allowed before shipment)
+- **In LangGraph Studio (how interrupt & resume works):**
+  1. Start on a **+ New Thread** and submit the prompt.
+  2. Watch the graph run `__start__` → `prepare_state` → `llm_node` → **`approval_node`** and **pause** (yellow/interrupted state).
+  3. Studio shows the interrupt payload (`type: "tool_approval_required"`, `actions: [{"tool_name": "update_shipping_address", ...}]`) and displays a **Resume** string input box.
+  4. To **Approve**: type `approve` (or `yes`, or JSON `'{"approved": true, "reason": "Verified"}'`) and click **Continue**. Execution moves to `approval_node` → `tool_node` → `llm_node` → `should_continue` (`__end__`), and the order's address updates.
+  5. To **Reject**: type `reject` (or `no`, or JSON `'{"approved": false, "reason": "Wrong address"}'`) and click **Continue**. `tool_node` is skipped, `tool_executions[0]` is marked `status: "rejected"`, and `llm_node` replies that the address was **not** changed before ending at `__end__`.
+- **In Swagger UI (`http://127.0.0.1:8000/docs`):**
+  1. Call `POST /v1/agent/run` with `"thread_id": "test-addr-1"` → returns `"execution_status": "awaiting_approval"` + `pending_approval`.
+  2. *(Optional)* Call `GET /v1/agent/tasks/test-addr-1` to inspect the paused checkpoint and `tool_executions`.
+  3. Call `POST /v1/agent/resume` with `{"thread_id": "test-addr-1", "approved": true, "reason": "Verified"}` (or `"approved": false`).
+
+### Test 5b — Cancel Order (`cancel_order`, Approval-Gated, Pre-Delivered Only)
+- **Prompt (Allowed — `Pending`, `Processing`, `Shipped`, or `Out for Delivery`):** `Please cancel my order ORD-101.` (also allowed for `ORD-789`, `ORD123`, `ORD-202`; blocked after approval for `ORD-456` `Delivered`, `ORD-303` `Cancelled`, and `ORD-404` `Returned`)
+- **In LangGraph Studio:**
+  1. Start a **+ New Thread** and submit `Please cancel my order ORD123.`
+  2. The graph pauses at `approval_node` **before** modifying `ORD123`. Check `tool_executions` — `status` is `"pending"` and `approval_status` is `"pending"`.
+  3. In Studio's Resume box, type `approve` (or `{"approved": true}`) to cancel `ORD123` (`status` becomes `"Cancelled"`), OR type `reject` (or `{"approved": false, "reason": "Already shipped"}`) to skip cancellation.
+  4. Verify in a follow-up turn (`Where is my order ORD123?`) that `get_order_status` reflects `"Cancelled"` if approved or `"Shipped"` if rejected.
+- **In Swagger UI:**
+  1. `POST /v1/agent/run` → `{"message": "Please cancel my order ORD123.", "provider": "groq", "thread_id": "test-cancel-1"}` → returns `execution_status: "awaiting_approval"`.
+  2. `POST /v1/agent/resume` → `{"thread_id": "test-cancel-1", "approved": true, "reason": "Customer confirmed"}` → returns `execution_status: "completed"` and `tool_executions[0].tool_result.status == "Cancelled"`.
+  3. *(Note: Since `MOCK_ORDERS` is in-memory, each server (`uv run dev` on 8000 and `uv run langgraph dev` on 2024) keeps its own in-memory order dictionary—verify status against the same server where you approved the change, and restart the server to reset mock data.)*
 
 ### Test 6 — Create Support Ticket (`create_support_ticket`)
 - **Prompt:** `My order ORD123 arrived damaged. Please create a high-priority support ticket for a replacement.`

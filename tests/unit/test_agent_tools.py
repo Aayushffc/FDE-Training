@@ -5,6 +5,7 @@ from pydantic import ValidationError
 from app.core.exceptions import StructuredOutputValidationError
 from app.modules.agents.adapters.retrieval_adapter import RetrievalAdapter
 from app.modules.agents.schemas import (
+    CancelOrderArgs,
     CreateSupportTicketArgs,
     ListCustomerOrdersArgs,
     OrderStatusArgs,
@@ -16,11 +17,14 @@ from app.modules.agents.tools import (
     MOCK_ORDERS,
     MOCK_TICKETS,
     dispatch_tool_call,
+    execute_cancel_order,
     execute_create_support_ticket,
     execute_get_order_status,
     execute_list_customer_orders,
     execute_search_knowledge,
     execute_update_shipping_address,
+    redact_sensitive_arguments,
+    tool_requires_approval,
 )
 
 
@@ -73,15 +77,38 @@ class TestAgentToolsUnit:
         with pytest.raises(ValueError, match="Unknown tool"):
             dispatch_tool_call("nonexistent_tool", {})
 
-    def test_available_tools_contains_all_five_tools(self) -> None:
+    def test_available_tools_contains_all_six_tools(self) -> None:
         names = [tool["function"]["name"] for tool in AVAILABLE_TOOLS]
         assert names == [
             "get_order_status",
             "search_knowledge",
             "list_customer_orders",
             "update_shipping_address",
+            "cancel_order",
             "create_support_ticket",
         ]
+
+    def test_cancel_order_executes_and_rejects_delivered(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setitem(MOCK_ORDERS, "ORD123", {**MOCK_ORDERS["ORD123"]})
+
+        ok, latency = dispatch_tool_call(
+            "cancel_order",
+            {"order_id": "ORD123", "reason": "Ordered by mistake"},
+        )
+        assert ok["success"] is True
+        assert ok["status"] == "Cancelled"
+        assert MOCK_ORDERS["ORD123"]["status"] == "Cancelled"
+        assert latency >= 0
+
+        blocked = execute_cancel_order(CancelOrderArgs(order_id="ORD-456"))
+        assert blocked["success"] is False
+        assert "Delivered" in blocked["message"]
+
+        missing = execute_cancel_order(CancelOrderArgs(order_id="ORD-NONE"))
+        assert missing["success"] is False
+        assert "not found" in missing["message"].lower()
 
     def test_list_customer_orders_filters_by_email_and_status(self) -> None:
         all_alice = execute_list_customer_orders(
@@ -134,6 +161,65 @@ class TestAgentToolsUnit:
         assert missing["updated"] is False
         assert "not found" in missing["reason"].lower()
 
+    @pytest.mark.parametrize(
+        "order_id,expected_allowed",
+        [
+            ("ORD-101", True),   # Pending (pre-shipped)
+            ("ORD-789", True),   # Processing (pre-shipped)
+            ("ORD123", False),   # Shipped
+            ("ORD-202", False),  # Out for Delivery
+            ("ORD-456", False),  # Delivered
+            ("ORD-303", False),  # Cancelled
+            ("ORD-404", False),  # Returned
+        ],
+    )
+    def test_update_shipping_address_lifecycle_rules(
+        self, order_id: str, expected_allowed: bool, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setitem(MOCK_ORDERS, order_id, {**MOCK_ORDERS[order_id]})
+        result = execute_update_shipping_address(
+            UpdateShippingAddressArgs(
+                order_id=order_id,
+                new_address="999 Lifecycle Way, Austin, TX 78701",
+            )
+        )
+        assert result["updated"] is expected_allowed
+
+    @pytest.mark.parametrize(
+        "order_id,expected_allowed",
+        [
+            ("ORD-101", True),   # Pending (pre-delivery)
+            ("ORD-789", True),   # Processing (pre-delivery)
+            ("ORD123", True),    # Shipped (pre-delivery)
+            ("ORD-202", True),   # Out for Delivery (pre-delivery)
+            ("ORD-456", False),  # Delivered
+            ("ORD-303", False),  # Cancelled
+            ("ORD-404", False),  # Returned
+        ],
+    )
+    def test_cancel_order_lifecycle_rules(
+        self, order_id: str, expected_allowed: bool, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setitem(MOCK_ORDERS, order_id, {**MOCK_ORDERS[order_id]})
+        result = execute_cancel_order(
+            CancelOrderArgs(order_id=order_id, reason="Lifecycle check")
+        )
+        assert result["success"] is expected_allowed
+
+    def test_list_customer_orders_supports_expanded_statuses(self) -> None:
+        carol_orders = execute_list_customer_orders(
+            ListCustomerOrdersArgs(customer_email="carol@example.com")
+        )
+        assert {o["order_id"] for o in carol_orders["orders"]} == {"ORD-101", "ORD-202"}
+
+        out_for_delivery = execute_list_customer_orders(
+            ListCustomerOrdersArgs(status="Out for Delivery")
+        )
+        assert [o["order_id"] for o in out_for_delivery["orders"]] == ["ORD-202"]
+
+        returned = execute_list_customer_orders(ListCustomerOrdersArgs(status="Returned"))
+        assert [o["order_id"] for o in returned["orders"]] == ["ORD-404"]
+
     def test_create_support_ticket_persists_ticket_record(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -162,6 +248,26 @@ class TestAgentToolsUnit:
         )
         assert direct["category"] == "General Inquiry"
         assert direct["priority"] == "Medium"
+
+    def test_approval_metadata_and_argument_redaction(self) -> None:
+        assert tool_requires_approval("update_shipping_address") is True
+        assert tool_requires_approval("cancel_order") is True
+        assert tool_requires_approval("get_order_status") is False
+        assert tool_requires_approval("list_customer_orders") is False
+        assert tool_requires_approval("search_knowledge") is False
+        assert tool_requires_approval("create_support_ticket") is False
+
+        redacted = redact_sensitive_arguments(
+            {
+                "order_id": "ORD123",
+                "api_key": "sk-secret",
+                "nested": {"password": "hunter2", "city": "Austin"},
+            }
+        )
+        assert redacted["order_id"] == "ORD123"
+        assert redacted["api_key"] == "[REDACTED]"
+        assert redacted["nested"]["password"] == "[REDACTED]"
+        assert redacted["nested"]["city"] == "Austin"
 
     def test_search_knowledge_args_validation(self) -> None:
         args = SearchKnowledgeArgs(query="What is the return policy?", top_k=3, strategy="hybrid")

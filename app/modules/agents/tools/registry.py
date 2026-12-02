@@ -8,13 +8,23 @@ from pydantic import BaseModel
 from app.modules.agents.adapters.retrieval_adapter import RetrievalAdapter
 from app.modules.agents.config import AgentConfig
 from app.modules.agents.schemas import (
+    CancelOrderArgs,
     CreateSupportTicketArgs,
     ListCustomerOrdersArgs,
     OrderStatusArgs,
     SearchKnowledgeArgs,
     UpdateShippingAddressArgs,
 )
-from app.modules.agents.tools.base import parse_raw_arguments, validate_tool_args
+from app.modules.agents.tools.base import (
+    ToolMetadata,
+    parse_raw_arguments,
+    redact_sensitive_arguments,
+    validate_tool_args,
+)
+from app.modules.agents.tools.cancel_order import (
+    CANCEL_ORDER_TOOL_SCHEMA,
+    execute_cancel_order,
+)
 from app.modules.agents.tools.create_support_ticket import (
     CREATE_SUPPORT_TICKET_TOOL_SCHEMA,
     execute_create_support_ticket,
@@ -42,13 +52,42 @@ AVAILABLE_TOOLS = [
     SEARCH_KNOWLEDGE_TOOL_SCHEMA,
     LIST_CUSTOMER_ORDERS_TOOL_SCHEMA,
     UPDATE_SHIPPING_ADDRESS_TOOL_SCHEMA,
+    CANCEL_ORDER_TOOL_SCHEMA,
     CREATE_SUPPORT_TICKET_TOOL_SCHEMA,
 ]
+
+TOOL_METADATA: dict[str, ToolMetadata] = {
+    "get_order_status": ToolMetadata(name="get_order_status", requires_approval=False),
+    "search_knowledge": ToolMetadata(name="search_knowledge", requires_approval=False),
+    "list_customer_orders": ToolMetadata(name="list_customer_orders", requires_approval=False),
+    "update_shipping_address": ToolMetadata(
+        name="update_shipping_address",
+        requires_approval=True,
+        sensitive_reason="Modifies customer order shipping destination.",
+    ),
+    "cancel_order": ToolMetadata(
+        name="cancel_order",
+        requires_approval=True,
+        sensitive_reason="Cancels an active customer order.",
+    ),
+    "create_support_ticket": ToolMetadata(name="create_support_ticket", requires_approval=False),
+}
+
+
+def get_tool_metadata(tool_name: str) -> ToolMetadata:
+    """Return safety/approval metadata for a registered tool (defaults to non-sensitive)."""
+    return TOOL_METADATA.get(tool_name, ToolMetadata(name=tool_name, requires_approval=False))
+
+
+def tool_requires_approval(tool_name: str) -> bool:
+    """Return True if the named tool requires human approval before execution."""
+    return get_tool_metadata(tool_name).requires_approval
 
 _SYNC_TOOL_REGISTRY: dict[str, tuple[type[BaseModel], Callable[[Any], BaseModel | dict[str, Any]]]] = {
     "get_order_status": (OrderStatusArgs, execute_get_order_status),
     "list_customer_orders": (ListCustomerOrdersArgs, execute_list_customer_orders),
     "update_shipping_address": (UpdateShippingAddressArgs, execute_update_shipping_address),
+    "cancel_order": (CancelOrderArgs, execute_cancel_order),
     "create_support_ticket": (CreateSupportTicketArgs, execute_create_support_ticket),
 }
 

@@ -18,14 +18,19 @@ class TestAgentEndpoints:
             "search_knowledge",
             "list_customer_orders",
             "update_shipping_address",
+            "cancel_order",
             "create_support_ticket",
         ]
         assert "ORD123" in data["mock_order_ids_for_testing"]
         assert "alice@example.com" in data["mock_customer_emails_for_testing"]
         assert "get_order_status" in data["example_prompts"]
         assert "search_knowledge" in data["example_prompts"]
+        assert "cancel_order" in data["example_prompts"]
         assert "create_support_ticket" in data["example_prompts"]
         assert "no_tool_direct_chat" in data["example_prompts"]
+        assert data["tool_policies"]["update_shipping_address"]["requires_approval"] is True
+        assert data["tool_policies"]["cancel_order"]["requires_approval"] is True
+        assert data["tool_policies"]["get_order_status"]["requires_approval"] is False
 
     def test_legacy_chat_tools_endpoint_removed(self, client: TestClient) -> None:
         assert client.get("/v1/chat/tools").status_code == 404
@@ -106,6 +111,83 @@ class TestAgentEndpoints:
         assert response.status_code == 200
         data = response.json()
         assert "llm_node" in data["nodes"]
+        assert "approval_node" in data["nodes"]
         assert "tool_node" in data["nodes"]
         assert "llm_node" in data["mermaid"]
+        assert "approval_node" in data["mermaid"]
         assert "tool_node" in data["mermaid"]
+
+    def test_agent_run_pauses_for_approval_and_resumes_via_api(
+        self, client: TestClient, mock_settings: Settings, monkeypatch
+    ) -> None:
+        from app.modules.agents.tools.order_store import MOCK_ORDERS
+
+        monkeypatch.setitem(MOCK_ORDERS, "ORD-789", {**MOCK_ORDERS["ORD-789"]})
+
+        tool_call = SimpleNamespace(
+            id="call_addr_api_1",
+            function=SimpleNamespace(
+                name="update_shipping_address",
+                arguments='{"order_id": "ORD-789", "new_address": "500 Market St, SF, CA"}',
+            ),
+        )
+        first_resp = SimpleNamespace(
+            model="openai/gpt-oss-120b",
+            choices=[SimpleNamespace(message=SimpleNamespace(content=None, tool_calls=[tool_call]))],
+            usage=SimpleNamespace(prompt_tokens=60, completion_tokens=20),
+        )
+        second_resp = SimpleNamespace(
+            model="openai/gpt-oss-120b",
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content="Updated ORD-789 address to 500 Market St, SF, CA.")
+                )
+            ],
+            usage=SimpleNamespace(prompt_tokens=110, completion_tokens=18),
+        )
+
+        with patch("app.modules.agents.service.AsyncGroq") as mock_cls:
+            inst = AsyncMock()
+            mock_cls.return_value.__aenter__.return_value = inst
+            inst.chat.completions.create.side_effect = [first_resp, second_resp]
+
+            run_resp = client.post(
+                "/v1/agent/run",
+                json={
+                    "message": "Update address for ORD-789 to 500 Market St, SF, CA",
+                    "provider": "groq",
+                    "thread_id": "thread-api-approval-1",
+                },
+            )
+            assert run_resp.status_code == 200
+            run_data = run_resp.json()
+            assert run_data["execution_status"] == "awaiting_approval"
+            assert run_data["task_id"] == "thread-api-approval-1"
+            assert run_data["pending_approval"]["actions"][0]["tool_name"] == "update_shipping_address"
+            assert run_data["tool_executions"][0]["status"] == "pending"
+            assert run_data["tool_executions"][0]["approval_status"] == "pending"
+            # Must NOT mutate before approval!
+            assert MOCK_ORDERS["ORD-789"]["shipping_address"] != "500 Market St, SF, CA"
+
+            status_resp = client.get("/v1/agent/tasks/thread-api-approval-1")
+            assert status_resp.status_code == 200
+            assert status_resp.json()["execution_status"] == "awaiting_approval"
+
+            resume_resp = client.post(
+                "/v1/agent/resume",
+                json={
+                    "thread_id": "thread-api-approval-1",
+                    "approved": True,
+                    "reason": "Verified customer request",
+                },
+            )
+            assert resume_resp.status_code == 200
+            resume_data = resume_resp.json()
+            assert resume_data["execution_status"] == "completed"
+            assert "500 Market St" in resume_data["reply"]
+            assert resume_data["tool_executions"][0]["status"] == "completed"
+            assert resume_data["tool_executions"][0]["approval_status"] == "approved"
+            assert MOCK_ORDERS["ORD-789"]["shipping_address"] == "500 Market St, SF, CA"
+
+    def test_get_missing_task_returns_404(self, client: TestClient) -> None:
+        assert client.get("/v1/agent/tasks/nonexistent-thread-xyz").status_code == 404

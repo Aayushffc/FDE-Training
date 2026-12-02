@@ -1,10 +1,39 @@
+from dataclasses import dataclass
 import json
+import re
 from typing import Any, TypeVar
 from pydantic import BaseModel
 
 from app.core.exceptions import StructuredOutputValidationError
 
 SchemaT = TypeVar("SchemaT", bound=BaseModel)
+
+_SENSITIVE_KEY_PATTERN = re.compile(
+    r"(password|passwd|secret|token|api_key|apikey|ssn|card_number|cvv|authorization)",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class ToolMetadata:
+    """Declarative metadata governing tool safety and human-approval policy."""
+
+    name: str
+    requires_approval: bool = False
+    sensitive_reason: str | None = None
+
+
+def redact_sensitive_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of tool arguments with sensitive keys redacted for audit logs."""
+    redacted: dict[str, Any] = {}
+    for key, value in arguments.items():
+        if _SENSITIVE_KEY_PATTERN.search(str(key)):
+            redacted[key] = "[REDACTED]"
+        elif isinstance(value, dict):
+            redacted[key] = redact_sensitive_arguments(value)
+        else:
+            redacted[key] = value
+    return redacted
 
 
 def parse_raw_arguments(

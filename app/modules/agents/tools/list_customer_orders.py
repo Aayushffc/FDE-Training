@@ -1,7 +1,7 @@
 from typing import Any
 
 from app.modules.agents.schemas import ListCustomerOrdersArgs, OrderDetails
-from app.modules.agents.tools.order_store import MOCK_ORDERS
+from app.modules.agents.tools.order_store import MOCK_ORDERS, ORDER_STATUSES
 
 LIST_CUSTOMER_ORDERS_TOOL_SCHEMA = {
     "type": "function",
@@ -9,7 +9,7 @@ LIST_CUSTOMER_ORDERS_TOOL_SCHEMA = {
         "name": "list_customer_orders",
         "description": (
             "List customer orders filtered by customer email address and/or order status "
-            "(Processing, Shipped, Delivered, Cancelled)."
+            f"({', '.join(ORDER_STATUSES)})."
         ),
         "parameters": {
             "type": "object",
@@ -20,7 +20,7 @@ LIST_CUSTOMER_ORDERS_TOOL_SCHEMA = {
                 },
                 "status": {
                     "type": "string",
-                    "enum": ["Processing", "Shipped", "Delivered", "Cancelled"],
+                    "enum": list(ORDER_STATUSES),
                     "description": "Optional order status filter.",
                 },
             },
