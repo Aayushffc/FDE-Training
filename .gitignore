@@ -28,3 +28,6 @@ build/
 logs/
 *.log
 *.tmp
+
+# Trace Langchain
+.langgraph_api/

@@ -2,26 +2,21 @@ from typing import Any, TypedDict
 from uuid import uuid4
 
 from groq import AsyncGroq
-from langgraph.graph import END, START, StateGraph
+from langgraph.graph import StateGraph
 from openai import AsyncOpenAI
 
 from app.core.config import settings
 from app.core.exceptions import LLMProviderError
 from app.infrastructure.llm_providers.registry import default_registry
 from app.modules.agents.config import default_agent_config
-from app.modules.agents.nodes import (
-    limit_reached_node,
-    make_llm_node,
-    make_tool_node,
-    should_continue,
-)
+from app.modules.agents.graph import wire_agent_workflow
 from app.modules.agents.service import AgentToolService
 from app.modules.agents.state import AgentState
 from app.modules.prompts.service import default_prompt_service
 
 _FALLBACK_SYSTEM_PROMPT = (
     "You are a helpful customer-support assistant. Use available tools to look up "
-    "order status or search the knowledge base before answering."
+    "order status, search the knowledge base, or take actions before answering."
 )
 
 
@@ -82,10 +77,8 @@ def prepare_studio_state(state: dict[str, Any]) -> dict[str, Any]:
     last_msg = messages[-1] if messages else None
 
     if last_msg and last_msg.get("role") == "user" and str(last_msg.get("content") or "").strip():
-        # Chat mode (or explicit messages input): the trailing user message is the active request.
         user_request = str(last_msg["content"]).strip()
     elif incoming_request:
-        # Graph mode (including follow-up turns on an existing thread): append the new user_request.
         user_request = incoming_request
         messages.append({"role": "user", "content": user_request})
     else:
@@ -100,6 +93,9 @@ def prepare_studio_state(state: dict[str, Any]) -> dict[str, Any]:
         "messages": messages,
         "tool_calls": [],
         "tool_results": state.get("tool_results") or [],
+        "tool_executions": state.get("tool_executions") or [],
+        "approval_decisions": state.get("approval_decisions") or {},
+        "pending_approval": None,
         "tool_call_count": 0,
         "max_tool_calls": state.get("max_tool_calls") or cfg.max_tool_calls,
         "execution_status": "running",
@@ -136,6 +132,8 @@ def _make_studio_llm_caller(provider_name: str = default_agent_config.default_pr
                 client=client,
                 provider=provider_name,
                 model=model,
+                max_retries=default_agent_config.max_llm_retries,
+                retry_delay_seconds=default_agent_config.llm_retry_delay_seconds,
             )
             return await caller(messages, tools)
 
@@ -143,29 +141,19 @@ def _make_studio_llm_caller(provider_name: str = default_agent_config.default_pr
 
 
 def build_studio_graph(llm_caller=None):
-    """Build the LangGraph Studio-compatible StateGraph reusing production nodes."""
+    """Build the LangGraph Studio-compatible StateGraph reusing production workflow wiring."""
     cfg = default_agent_config
     caller = llm_caller or _make_studio_llm_caller(cfg.default_provider)
 
     workflow = StateGraph(AgentState, input_schema=StudioInput)
     workflow.add_node("prepare_state", prepare_studio_state)
-    workflow.add_node("llm_node", make_llm_node(caller, config=cfg))
-    workflow.add_node("tool_node", make_tool_node(config=cfg))
-    workflow.add_node("limit_reached_node", limit_reached_node)
-
-    workflow.add_edge(START, "prepare_state")
-    workflow.add_edge("prepare_state", "llm_node")
-    workflow.add_conditional_edges(
-        "llm_node",
-        should_continue,
-        {
-            "tool_node": "tool_node",
-            "limit_reached": "limit_reached_node",
-            END: END,
-        },
+    wire_agent_workflow(
+        workflow,
+        caller,
+        config=cfg,
+        entry_node="prepare_state",
     )
-    workflow.add_edge("tool_node", "llm_node")
-    workflow.add_edge("limit_reached_node", END)
+    workflow.add_edge("prepare_state", "llm_node")
 
     # Do not pass a custom checkpointer here; langgraph dev provides persistence automatically.
     return workflow.compile()

@@ -45,7 +45,15 @@ class ListCustomerOrdersArgs(BaseModel):
         max_length=120,
         description="Optional customer email address to filter orders, e.g. alice@example.com",
     )
-    status: Literal["Processing", "Shipped", "Delivered", "Cancelled"] | None = Field(
+    status: Literal[
+        "Pending",
+        "Processing",
+        "Shipped",
+        "Out for Delivery",
+        "Delivered",
+        "Cancelled",
+        "Returned",
+    ] | None = Field(
         default=None,
         description="Optional order status filter.",
     )
@@ -65,6 +73,22 @@ class UpdateShippingAddressArgs(BaseModel):
         min_length=5,
         max_length=300,
         description="The full new destination shipping address.",
+    )
+
+
+class CancelOrderArgs(BaseModel):
+    """Pydantic schema to validate arguments passed by the LLM for cancel_order."""
+
+    order_id: str = Field(
+        ...,
+        min_length=3,
+        max_length=50,
+        description="The unique order identifier to cancel, e.g. ORD123 or ORD-789",
+    )
+    reason: str | None = Field(
+        default=None,
+        max_length=300,
+        description="Optional customer-provided reason for cancelling the order.",
     )
 
 
@@ -132,6 +156,35 @@ class ToolCallRecord(BaseModel):
     execution_latency_ms: float = Field(..., ge=0)
 
 
+ToolExecutionStatus = Literal["pending", "running", "completed", "failed", "rejected"]
+ApprovalStatus = Literal["not_required", "pending", "approved", "rejected"]
+
+
+class ToolExecutionRecord(BaseModel):
+    """Full lifecycle audit record for a selected/executed tool call."""
+
+    task_id: str | None = Field(default=None, description="Agent task/thread identifier.")
+    user_request: str | None = Field(default=None, description="Original user request.")
+    tool_call_id: str = Field(..., description="Unique LLM tool call identifier.")
+    tool_name: str = Field(..., description="Registered backend tool name.")
+    arguments: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Tool arguments with sensitive fields redacted.",
+    )
+    status: ToolExecutionStatus = Field(default="pending")
+    started_at: str | None = Field(default=None)
+    completed_at: str | None = Field(default=None)
+    timestamp: str | None = Field(default=None, description="Latest lifecycle event UTC timestamp.")
+    execution_latency_ms: float | None = Field(default=None, ge=0)
+    approval_required: bool = Field(default=False)
+    approval_status: ApprovalStatus = Field(default="not_required")
+    tool_result: dict[str, Any] | None = Field(
+        default=None,
+        description="Normalized tool execution output when completed or failed.",
+    )
+    error: str | None = Field(default=None)
+
+
 class AgentChatRequest(BaseModel):
     message: str = Field(
         ...,
@@ -145,6 +198,12 @@ class AgentChatRequest(BaseModel):
         description="LLM provider to route to (default: groq).",
         examples=["groq"],
     )
+    thread_id: str | None = Field(
+        default=None,
+        min_length=3,
+        max_length=100,
+        description="Optional stable thread/task ID for checkpointed persistence and resume.",
+    )
 
     model_config = {
         "json_schema_extra": {
@@ -156,10 +215,34 @@ class AgentChatRequest(BaseModel):
     }
 
 
+class AgentApprovalRequest(BaseModel):
+    """Human-in-the-loop approval decision payload for resuming a paused task."""
+
+    thread_id: str = Field(
+        ...,
+        min_length=3,
+        max_length=100,
+        description="Thread/task ID of the paused agent execution.",
+    )
+    approved: bool = Field(
+        ...,
+        description="True to approve execution of the pending sensitive tool(s); False to reject.",
+    )
+    reason: str | None = Field(
+        default=None,
+        max_length=500,
+        description="Optional reviewer rationale recorded in the audit trail.",
+    )
+
+
 class AgentChatResponse(BaseModel):
+    task_id: str | None = Field(
+        default=None,
+        description="Unique task/thread identifier for checkpoint lookup and resume.",
+    )
     reply: str = Field(
         ...,
-        description="Final synthesized answer returned to the user",
+        description="Final synthesized answer returned to the user (empty when awaiting approval).",
         examples=[
             "Order ORD123 has been Shipped via FedEx (Tracking: FX-992817203). Estimated delivery is 2026-11-20."
         ],
@@ -168,10 +251,22 @@ class AgentChatResponse(BaseModel):
     model: str = Field(..., examples=["openai/gpt-oss-120b"])
     execution_status: str = Field(
         default="completed",
-        description="Final LangGraph execution status (completed, limit_reached, or failed).",
+        description="Final LangGraph execution status (completed, awaiting_approval, limit_reached, or failed).",
         examples=["completed"],
     )
+    pending_approval: dict[str, Any] | None = Field(
+        default=None,
+        description="Pending human approval details when execution_status is awaiting_approval.",
+    )
     tool_calls: list[ToolCallRecord] = Field(default_factory=list)
+    tool_executions: list[ToolExecutionRecord] = Field(
+        default_factory=list,
+        description="Full tool lifecycle audit trail (selected, approval, started/completed, latency, errors).",
+    )
+    errors: list[str] = Field(
+        default_factory=list,
+        description="Sanitized workflow/tool errors recorded during execution.",
+    )
     total_latency_ms: float = Field(..., ge=0, examples=[1474.48])
     estimated_cost_usd: float = Field(..., ge=0, examples=[0.000192])
 

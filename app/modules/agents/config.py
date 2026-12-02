@@ -8,6 +8,8 @@ class AgentConfig:
     max_tool_calls: int = 5
     max_graph_steps: int = 12
     max_history_messages: int = 20
+    max_llm_retries: int = 1
+    llm_retry_delay_seconds: float = 0.25
     default_provider: str = "groq"
     supported_providers: tuple[str, ...] = ("groq", "openai")
     tool_timeout_seconds: float = 15.0

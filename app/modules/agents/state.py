@@ -4,6 +4,7 @@ from uuid import uuid4
 ExecutionStatus = Literal[
     "pending",
     "running",
+    "awaiting_approval",
     "completed",
     "limit_reached",
     "failed",
@@ -11,7 +12,7 @@ ExecutionStatus = Literal[
 
 
 class AgentState(TypedDict):
-    """Shared LangGraph workflow state passed across LLM and tool execution nodes."""
+    """Shared LangGraph workflow state passed across LLM, approval, and tool nodes."""
 
     task_id: str
     user_request: str
@@ -21,6 +22,9 @@ class AgentState(TypedDict):
     messages: list[dict[str, Any]]
     tool_calls: list[dict[str, Any]]
     tool_results: list[dict[str, Any]]
+    tool_executions: list[dict[str, Any]]
+    approval_decisions: dict[str, dict[str, Any]]
+    pending_approval: dict[str, Any] | None
     tool_call_count: int
     max_tool_calls: int
     execution_status: ExecutionStatus
@@ -53,6 +57,9 @@ def create_initial_state(
         ],
         tool_calls=[],
         tool_results=[],
+        tool_executions=[],
+        approval_decisions={},
+        pending_approval=None,
         tool_call_count=0,
         max_tool_calls=max_tool_calls,
         execution_status="running",
